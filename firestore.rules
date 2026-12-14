@@ -1,0 +1,61 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function myAdminDoc() { return get(/databases/$(database)/documents/admins/$(request.auth.uid)).data; }
+    function myRole() { return signedIn() ? myAdminDoc().role : null; }
+    function myDistrict() { return signedIn() ? myAdminDoc().district : null; }
+
+    // -------- admins/{uid}  (committee members) --------
+    match /admins/{uid} {
+      // ഏതെങ്കിലും ലോഗിൻ ചെയ്ത അഡ്മിന് മറ്റ് അഡ്മിൻ‌മാരെ (ലിസ്റ്റ് കാണാൻ) റീഡ് ചെയ്യാം
+      allow read: if signedIn();
+
+      // പുതിയ അഡ്മിൻ ഉണ്ടാക്കാൻ: സ്ഥാപന കമ്മിറ്റി → ഹുമൈദി സെൻട്രൽ, ഹുമൈദി സെൻട്രൽ → ജില്ലാ കമ്മിറ്റി, super → സ്ഥാപന കമ്മിറ്റി
+      allow create: if signedIn() && (
+        (myRole() == 'super'           && request.resource.data.role == 'institution') ||
+        (myRole() == 'institution'     && request.resource.data.role == 'humaidi_central') ||
+        (myRole() == 'humaidi_central' && request.resource.data.role == 'district')
+      );
+
+      // സ്വന്തം അക്കൗണ്ട് (പാസ്‌വേഡ് ഫ്ലാഗ്/പേര്) മാറ്റാം; മേലുള്ള കമ്മിറ്റിക്ക് കീഴിലുള്ളവരെ തിരുത്താം/മാനേജ് ചെയ്യാം
+      allow update: if signedIn() && (
+        request.auth.uid == uid ||
+        myRole() == 'super' ||
+        (myRole() == 'institution'     && resource.data.role in ['humaidi_central', 'district']) ||
+        (myRole() == 'humaidi_central' && resource.data.role == 'district')
+      );
+
+      allow delete: if signedIn() && (
+        myRole() == 'super' ||
+        (myRole() == 'institution'     && resource.data.role in ['humaidi_central', 'district']) ||
+        (myRole() == 'humaidi_central' && resource.data.role == 'district')
+      );
+    }
+
+    // -------- alumni/{id}  (പൂർവ്വ വിദ്യാർത്ഥി രേഖകൾ) --------
+    match /alumni/{id} {
+      // പൂർവ്വ വിദ്യാർത്ഥികൾക്ക് സ്വയം രജിസ്റ്റർ ചെയ്യാൻ ലോഗിൻ ആവശ്യമില്ല — എന്നാൽ അടിസ്ഥാന ഫീൽഡുകൾ നിർബന്ധം
+      allow create: if (
+        request.resource.data.name is string && request.resource.data.name.size() > 0 &&
+        request.resource.data.phone is string && request.resource.data.phone.size() > 0 &&
+        request.resource.data.degreeType in ['humaidi', 'other'] &&
+        (signedIn() || request.resource.data.source == 'self')
+      );
+
+      // രേഖകൾ കാണാനും തിരുത്താനും ഡിലീറ്റ് ചെയ്യാനും അഡ്മിൻ ലോഗിൻ വേണം, അതത് പരിധിക്കുള്ളിൽ മാത്രം
+      allow read: if signedIn() && (
+        myRole() == 'super' || myRole() == 'institution' ||
+        (myRole() == 'humaidi_central' && resource.data.degreeType == 'humaidi') ||
+        (myRole() == 'district' && resource.data.degreeType == 'humaidi' && resource.data.district == myDistrict())
+      );
+
+      allow update, delete: if signedIn() && (
+        myRole() == 'super' || myRole() == 'institution' ||
+        (myRole() == 'humaidi_central' && resource.data.degreeType == 'humaidi') ||
+        (myRole() == 'district' && resource.data.degreeType == 'humaidi' && resource.data.district == myDistrict())
+      );
+    }
+  }
+}

@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="ml">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>അഡ്മിൻ — All Humaidees</title>
+<meta name="theme-color" content="#145044">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="styles.css?v=1">
+</head>
+<body>
+
+<div class="bar">
+  <div class="brand"><span class="tri"><i></i><i></i><i></i></span> All Humaidees &middot; അഡ്മിൻ</div>
+  <div class="topnav">
+    <span class="badge-role" id="roleBadge" hidden></span>
+    <button class="navbtn" id="myAccountBtn" hidden>എന്റെ അക്കൗണ്ട്</button>
+    <button class="navbtn" id="logoutBtn" hidden>ലോഗ് ഔട്ട്</button>
+  </div>
+</div>
+
+<div class="wrap">
+
+  <!-- NOT LOGGED IN -->
+  <section id="loginView">
+    <h1>ലോഗിൻ ആവശ്യമാണ്</h1>
+    <p class="sub">ദയവായി ഹോം പേജിൽ നിന്ന് ലോഗിൻ ചെയ്യുക.</p>
+    <a class="btn" href="index.html" style="display:inline-block;width:auto;padding:12px 24px;text-decoration:none">ഹോം പേജിലേക്ക്</a>
+  </section>
+
+  <!-- DASHBOARD -->
+  <section id="dashView" hidden>
+    <h1 id="dashTitle">ഡാഷ്ബോർഡ്</h1>
+
+    <div class="tabs2">
+      <button class="dtab active" data-dtab="members">അംഗങ്ങൾ</button>
+      <button class="dtab" data-dtab="announce">അറിയിപ്പ് അയയ്ക്കുക</button>
+      <button class="dtab" data-dtab="blood">ബ്ലഡ് ഗ്രൂപ്പ് തിരയൽ</button>
+      <button class="dtab" data-dtab="admins" id="adminsTabBtn" hidden>ജില്ലാ അഡ്മിൻമാർ</button>
+      <button class="dtab" data-dtab="mains" id="mainsTabBtn" hidden>മെയിൻ കമ്മിറ്റി</button>
+    </div>
+
+    <!-- MEMBERS -->
+    <div id="dpane-members">
+      <div class="card">
+        <div class="filters">
+          <div id="distFilterWrap">
+            <label style="margin-top:0">ജില്ല</label>
+            <select id="m_district"><option value="">എല്ലാം</option></select>
+          </div>
+          <div>
+            <label style="margin-top:0">ബാച്ച്</label>
+            <input id="m_batch" type="number" placeholder="ഉദാ: 2015">
+          </div>
+          <div>
+            <label style="margin-top:0">അംഗീകാര നില</label>
+            <select id="m_approval">
+              <option value="">എല്ലാം</option>
+              <option value="pending">അംഗീകാരം കാത്തിരിക്കുന്നവ</option>
+              <option value="approved">അംഗീകരിച്ചവ</option>
+            </select>
+          </div>
+          <div>
+            <label style="margin-top:0">ബ്ലഡ് ഗ്രൂപ്പ്</label>
+            <select id="m_blood"><option value="">എല്ലാം</option></select>
+          </div>
+          <div>
+            <label style="margin-top:0">പഠന വിഭാഗം</label>
+            <select id="m_studytype">
+              <option value="">എല്ലാം</option>
+              <option value="dawa">ദഅ്‌വ മുതൽ</option>
+              <option value="humaidi_only">ഹുമൈദി മാത്രം</option>
+            </select>
+          </div>
+          <div class="full">
+            <label style="margin-top:0">പേര് / ഫോൺ തിരയുക</label>
+            <input id="m_search" placeholder="തിരയുക...">
+          </div>
+        </div>
+        <div class="row">
+          <button class="btn sm" id="m_printBtn">🖨️ PDF ഡൗൺലോഡ് / പ്രിന്റ്</button>
+        </div>
+      </div>
+      <div class="statline" id="m_stat"></div>
+      <div class="card" style="overflow:auto">
+        <table id="m_table">
+          <thead><tr>
+            <th>പേര്</th><th>ഫോൺ</th><th>ജില്ല</th><th>ബാച്ച്</th><th>വിഭാഗം</th><th>നില</th><th></th>
+          </tr></thead>
+          <tbody id="m_tbody"><tr><td colspan="7" class="loading">ലോഡ് ചെയ്യുന്നു...</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- ANNOUNCE -->
+    <div id="dpane-announce" hidden>
+      <form id="annForm" class="card">
+        <label style="margin-top:0">ആർക്കാണ് അയയ്ക്കേണ്ടത്?</label>
+        <div class="radiorow" id="an_scopeRadios"></div>
+
+        <div id="an_districtWrap" hidden>
+          <label>ജില്ല</label>
+          <select id="an_scopeDistrict"></select>
+        </div>
+        <div id="an_batchWrap" hidden>
+          <label>ബാച്ച്</label>
+          <input id="an_scopeBatch" type="number" placeholder="ഉദാ: 2015">
+        </div>
+
+        <label>തലക്കെട്ട്</label>
+        <input id="an_title" required placeholder="അറിയിപ്പിന്റെ തലക്കെട്ട്">
+        <label>വിവരണം</label>
+        <textarea id="an_body" required placeholder="വിശദാംശങ്ങൾ എഴുതുക..."></textarea>
+        <button class="btn" type="submit">അയയ്ക്കുക</button>
+        <div class="err" id="annErr" hidden></div>
+      </form>
+      <h2>മുൻപ് അയച്ചവ</h2>
+      <div id="sentAnnList"></div>
+    </div>
+
+    <!-- BLOOD -->
+    <div id="dpane-blood" hidden>
+      <div class="card">
+        <label style="margin-top:0">ബ്ലഡ് ഗ്രൂപ്പ് തിരഞ്ഞെടുക്കുക</label>
+        <select id="b_group"><option value="">തിരഞ്ഞെടുക്കുക</option></select>
+        <div id="b_distFilterWrap">
+          <label>ജില്ല (ഓപ്ഷണൽ)</label>
+          <select id="b_district"><option value="">എല്ലാം</option></select>
+        </div>
+        <div class="row">
+          <button class="btn sm" id="b_printBtn">🖨️ PDF ഡൗൺലോഡ് / പ്രിന്റ്</button>
+        </div>
+      </div>
+      <div class="statline" id="b_stat"></div>
+      <div class="card" style="overflow:auto">
+        <table id="b_table">
+          <thead><tr><th>പേര്</th><th>ഫോൺ</th><th>ജില്ല</th><th>ബ്ലഡ് ഗ്രൂപ്പ്</th></tr></thead>
+          <tbody id="b_tbody"><tr><td colspan="4" class="loading">ബ്ലഡ് ഗ്രൂപ്പ് തിരഞ്ഞെടുക്കുക</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- DISTRICT ADMINS (owner + main) -->
+    <div id="dpane-admins" hidden>
+      <form id="addAdminForm" class="card">
+        <h2 style="margin-top:0">പുതിയ ജില്ലാ അഡ്മിൻ ചേർക്കുക</h2>
+        <label style="margin-top:0">പേര്</label>
+        <input id="na_name" required>
+        <label>ജില്ല</label>
+        <select id="na_district" required></select>
+        <label>ഫോൺ നമ്പർ</label>
+        <input id="na_phone" type="tel" inputmode="numeric" maxlength="10" required placeholder="10 അക്ക മൊബൈൽ നമ്പർ">
+        <label>പാസ്‌വേഡ് <small>(ചുരുങ്ങിയത് 6 അക്ഷരം)</small></label>
+        <input id="na_pass" type="text" required minlength="6">
+        <button class="btn" type="submit">അഡ്മിൻ ചേർക്കുക</button>
+        <div class="err" id="addAdminErr" hidden></div>
+      </form>
+      <h2>നിലവിലെ ജില്ലാ അഡ്മിൻമാർ</h2>
+      <p class="help">പാസ്‌വേഡ് മറന്നുപോയാൽ, ആ അക്കൗണ്ട് നീക്കം ചെയ്ത് അതേ ജില്ലയ്ക്ക് പുതിയ പാസ്‌വേഡോടെ വീണ്ടും ചേർക്കുക.</p>
+      <div class="card" style="overflow:auto">
+        <table>
+          <thead><tr><th>പേര്</th><th>ജില്ല</th><th>ഫോൺ</th><th></th></tr></thead>
+          <tbody id="adminsTbody"><tr><td colspan="4" class="loading">ലോഡ് ചെയ്യുന്നു...</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- MAIN COMMITTEE (owner only) -->
+    <div id="dpane-mains" hidden>
+      <form id="addMainForm" class="card">
+        <h2 style="margin-top:0">പുതിയ മെയിൻ കമ്മിറ്റി അംഗം ചേർക്കുക</h2>
+        <label style="margin-top:0">പേര്</label>
+        <input id="nm_name" required>
+        <label>ഫോൺ നമ്പർ</label>
+        <input id="nm_phone" type="tel" inputmode="numeric" maxlength="10" required placeholder="10 അക്ക മൊബൈൽ നമ്പർ">
+        <label>പാസ്‌വേഡ് <small>(ചുരുങ്ങിയത് 6 അക്ഷരം)</small></label>
+        <input id="nm_pass" type="text" required minlength="6">
+        <button class="btn" type="submit">മെയിൻ കമ്മിറ്റിയിൽ ചേർക്കുക</button>
+        <div class="err" id="addMainErr" hidden></div>
+      </form>
+      <h2>നിലവിലെ മെയിൻ കമ്മിറ്റി അംഗങ്ങൾ</h2>
+      <p class="help">പാസ്‌വേഡ് മറന്നുപോയാൽ, ആ അക്കൗണ്ട് നീക്കം ചെയ്ത് പുതിയ പാസ്‌വേഡോടെ വീണ്ടും ചേർക്കുക.</p>
+      <div class="card" style="overflow:auto">
+        <table>
+          <thead><tr><th>പേര്</th><th>ഫോൺ</th><th></th></tr></thead>
+          <tbody id="mainsTbody"><tr><td colspan="3" class="loading">ലോഡ് ചെയ്യുന്നു...</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+
+  </section>
+</div>
+
+<!-- Member detail / edit modal -->
+<div class="modalbg" id="memModalBg" hidden>
+  <div class="modal">
+    <div class="modalhead"><h2 style="margin:0">അംഗത്തിന്റെ വിവരങ്ങൾ</h2><button class="closex" id="memModalClose">✕</button></div>
+    <form id="memForm"></form>
+  </div>
+</div>
+
+<!-- My account / change password modal -->
+<div class="modalbg" id="accModalBg" hidden>
+  <div class="modal">
+    <div class="modalhead"><h2 style="margin:0">എന്റെ അക്കൗണ്ട്</h2><button class="closex" id="accModalClose">✕</button></div>
+    <form id="accForm">
+      <label style="margin-top:0">പുതിയ പാസ്‌വേഡ് <small>(ചുരുങ്ങിയത് 6 അക്ഷരം)</small></label>
+      <input id="acc_newpass" type="text" required minlength="6">
+      <button class="btn" type="submit">പാസ്‌വേഡ് മാറ്റുക</button>
+      <div class="err" id="accErr" hidden></div>
+    </form>
+  </div>
+</div>
+
+<footer class="siteFooter">by Kannur District Humaidees Committee 2027</footer>
+
+<!-- Hidden print area -->
+<div id="printArea" class="printOnly"></div>
+
+<div class="toast" id="toast" hidden></div>
+
+<script src="data.js"></script>
+<script src="config.js"></script>
+<script type="module" src="firebase-init.js"></script>
+<script src="admin.js?v=3"></script>
+</body>
+</html>

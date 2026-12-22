@@ -1,313 +1,594 @@
-import {
-  app, auth, db, ready,
-  signInWithEmailAndPassword, signOut, onAuthStateChanged, updatePassword, createUserWithEmailAndPassword,
-  collection, doc, setDoc, getDoc, getDocs, updateDoc, deleteDoc, query, where, serverTimestamp
-} from "./firebase-init.js";
-import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-import { getAuth as getAuth2 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { registerScreen, toast, esc, go } from "./app.js";
+// All Humaidees — admin panel logic (owner / main committee / district committee)
+(function () {
+  const $ = id => document.getElementById(id);
+  const D = window.AH_DATA;
+  let fb = null;
+  let myRole = null, myDistrict = null, myName = "", myUid = null;
+  let alumniCache = {}; // { district: { id: record } }
+  let districtAdminsCache = {};
+  let mainAdminsCache = {};
 
-window.__adminUser = null;   // {uid,email}
-window.__adminRole = null;   // {role, district, name, mustChangePassword}
-let allAlumni = [];          // role-scoped, unfiltered
+  function toast(msg) {
+    const t = $("toast");
+    t.textContent = msg; t.hidden = false;
+    clearTimeout(t._tm);
+    t._tm = setTimeout(() => { t.hidden = true; }, 3200);
+  }
+  function esc(s) { return String(s || "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+  function waitForFirebase() {
+    return new Promise(resolve => {
+      if (window.ahFirebase) return resolve();
+      window.addEventListener("ah-firebase-ready", () => resolve(), { once: true });
+    });
+  }
+  const isFull = () => myRole === D.ROLES.OWNER || myRole === D.ROLES.MAIN;
 
-/* ---------------- ലോഗിൻ ---------------- */
-registerScreen("adminLogin", (el) => {
-  el.innerHTML = `
-    <h1>കമ്മിറ്റി / അഡ്മിൻ ലോഗിൻ</h1>
-    <p class="sub">സ്ഥാപനം, ഹുമൈദി സെൻട്രൽ കമ്മിറ്റി, ജില്ലാ കമ്മിറ്റി എന്നിവർക്കുള്ള പ്രവേശനം.</p>
-    <form id="loginForm" class="card">
-      <label>ഇമെയിൽ</label><input type="email" name="email" required>
-      <label>പാസ്‌വേഡ്</label><input type="password" name="password" required>
-      <div id="loginErr" class="err" hidden></div>
-      <button type="submit" class="btn">ലോഗിൻ</button>
-    </form>`;
-  document.getElementById("loginForm").addEventListener("submit", async (e) => {
+  // Mirrors only the non-sensitive fields (name, phone, address, bloodGroup, batch)
+  // into /directory so ordinary approved members can browse each other — without
+  // exposing education, job, marital or family details.
+  async function syncDirectoryEntry(district, id, rec) {
+    await fb.set(fb.ref(fb.db, "directory/" + district + "/" + id), {
+      name: rec.name || "", phone: rec.phone || "", address: rec.address || "",
+      bloodGroup: rec.bloodGroup || "", batch: rec.batch || null
+    });
+  }
+  async function removeDirectoryEntry(district, id) {
+    await fb.remove(fb.ref(fb.db, "directory/" + district + "/" + id));
+  }
+  // /memberAuth/{phone} — ലോഗിൻ പരിശോധനയ്ക്ക് മാത്രം ഉപയോഗിക്കുന്ന, ഫോൺ നമ്പർ key ആയുള്ള
+  // ചെറിയ ഇൻഡെക്സ്. അംഗീകരിച്ച അംഗങ്ങൾക്ക് മാത്രമേ ഇതുണ്ടാവൂ.
+  async function syncMemberAuth(district, id, rec) {
+    await fb.set(fb.ref(fb.db, "memberAuth/" + rec.phone), { letter: rec.loginLetter || "", district, id, name: rec.name || "" });
+  }
+  async function removeMemberAuth(phone) {
+    if (!phone) return;
+    await fb.remove(fb.ref(fb.db, "memberAuth/" + phone));
+  }
+
+  function fillSelect(sel, items, placeholder) {
+    sel.innerHTML = "";
+    if (placeholder !== undefined) {
+      const o = document.createElement("option"); o.value = ""; o.textContent = placeholder; sel.appendChild(o);
+    }
+    items.forEach(v => { const o = document.createElement("option"); o.value = v; o.textContent = v; sel.appendChild(o); });
+  }
+
+  // ---------------- AUTH ----------------
+  (async function init() {
+    await waitForFirebase();
+    fb = window.ahFirebase;
+    fillSelect($("na_district"), D.DISTRICTS, "തിരഞ്ഞെടുക്കുക");
+
+    fb.onAuthStateChanged(fb.auth, async (user) => {
+      if (!user) { showLogin(); return; }
+      myUid = user.uid;
+      try {
+        const role = await resolveRole(user.uid);
+        if (!role) {
+          await fb.signOut(fb.auth);
+          showLogin();
+          return;
+        }
+        myRole = role.role; myDistrict = role.district || null; myName = role.name || "";
+        showDashboard();
+      } catch (err) {
+        showLogin();
+        toast("പിശക്: " + (err.message || err));
+      }
+    });
+  })();
+
+  async function resolveRole(uid) {
+    for (const node of ["owner", "main", "district"]) {
+      const snap = await fb.get(fb.ref(fb.db, "admins/" + node + "/" + uid));
+      if (snap.exists()) return { role: node, ...snap.val() };
+    }
+    return null;
+  }
+
+  $("logoutBtn").addEventListener("click", async () => {
+    await fb.signOut(fb.auth);
+    location.href = "index.html";
+  });
+
+  function showLogin() {
+    $("loginView").hidden = false;
+    $("dashView").hidden = true;
+    $("logoutBtn").hidden = true;
+    $("myAccountBtn").hidden = true;
+    $("roleBadge").hidden = true;
+  }
+
+  function showDashboard() {
+    $("loginView").hidden = true;
+    $("dashView").hidden = false;
+    $("logoutBtn").hidden = false;
+    $("myAccountBtn").hidden = false;
+    $("roleBadge").hidden = false;
+
+    if (myRole === D.ROLES.OWNER) {
+      $("roleBadge").textContent = "അഡ്മിൻ";
+      $("dashTitle").textContent = "അഡ്മിൻ ഡാഷ്ബോർഡ്";
+      $("adminsTabBtn").hidden = false;
+      $("mainsTabBtn").hidden = false;
+      $("distFilterWrap").hidden = false;
+      $("b_distFilterWrap").hidden = false;
+      fillSelect($("m_district"), D.DISTRICTS, "എല്ലാം");
+      fillSelect($("b_district"), D.DISTRICTS, "എല്ലാം");
+      buildAnnounceScopeRadios(true);
+      loadAdmins();
+      loadMains();
+    } else if (myRole === D.ROLES.MAIN) {
+      $("roleBadge").textContent = "മെയിൻ കമ്മിറ്റി";
+      $("dashTitle").textContent = "മെയിൻ കമ്മിറ്റി ഡാഷ്ബോർഡ്";
+      $("adminsTabBtn").hidden = false;
+      $("mainsTabBtn").hidden = true;
+      $("distFilterWrap").hidden = false;
+      $("b_distFilterWrap").hidden = false;
+      fillSelect($("m_district"), D.DISTRICTS, "എല്ലാം");
+      fillSelect($("b_district"), D.DISTRICTS, "എല്ലാം");
+      buildAnnounceScopeRadios(true);
+      loadAdmins();
+    } else {
+      $("roleBadge").textContent = "ജില്ലാ കമ്മിറ്റി · " + myDistrict;
+      $("dashTitle").textContent = myDistrict + " ജില്ലാ കമ്മിറ്റി ഡാഷ്ബോർഡ്";
+      $("adminsTabBtn").hidden = true;
+      $("mainsTabBtn").hidden = true;
+      $("distFilterWrap").hidden = true;
+      $("b_distFilterWrap").hidden = true;
+      buildAnnounceScopeRadios(false);
+    }
+    fillSelect($("m_blood"), D.BLOOD_GROUPS, "എല്ലാം");
+    fillSelect($("b_group"), D.BLOOD_GROUPS, "തിരഞ്ഞെടുക്കുക");
+    loadAlumni();
+  }
+
+  // ---------------- MY ACCOUNT (self password change) ----------------
+  $("myAccountBtn").addEventListener("click", () => {
+    $("acc_newpass").value = "";
+    $("accErr").hidden = true;
+    $("accModalBg").hidden = false;
+  });
+  $("accModalClose").addEventListener("click", () => { $("accModalBg").hidden = true; });
+  $("accModalBg").addEventListener("click", (e) => { if (e.target.id === "accModalBg") $("accModalBg").hidden = true; });
+  $("accForm").addEventListener("submit", async (e) => {
     e.preventDefault();
-    if (!ready) { toast("Firebase ക്രമീകരിച്ചിട്ടില്ല (config.js നോക്കുക)"); return; }
-    const fd = new FormData(e.target);
-    const errEl = document.getElementById("loginErr"); errEl.hidden = true;
+    $("accErr").hidden = true;
+    const pass = $("acc_newpass").value;
+    if (pass.length < 6) { $("accErr").textContent = "ചുരുങ്ങിയത് 6 അക്ഷരമെങ്കിലും വേണം."; $("accErr").hidden = false; return; }
     try {
-      await signInWithEmailAndPassword(auth, fd.get("email"), fd.get("password"));
+      await fb.updatePassword(fb.auth.currentUser, pass);
+      $("accModalBg").hidden = true;
+      toast("✅ പാസ്‌വേഡ് മാറ്റി");
     } catch (err) {
-      errEl.textContent = "ലോഗിൻ പരാജയപ്പെട്ടു: ഇമെയിലോ പാസ്‌വേഡോ തെറ്റാണ്."; errEl.hidden = false;
+      $("accErr").textContent = (err && err.code === "auth/requires-recent-login")
+        ? "സുരക്ഷാ കാരണത്താൽ, ലോഗ് ഔട്ട് ചെയ്ത് വീണ്ടും ലോഗിൻ ചെയ്ത ശേഷം ഒന്നുകൂടി ശ്രമിക്കുക."
+        : "പിശക്: " + (err.message || err);
+      $("accErr").hidden = false;
     }
   });
-});
 
-if (ready) {
-  onAuthStateChanged(auth, async (user) => {
-    if (!user) { window.__adminUser = null; window.__adminRole = null; if (window.__screen && window.__screen.startsWith("admin") && window.__screen !== "adminLogin") go("adminLogin"); return; }
-    window.__adminUser = { uid: user.uid, email: user.email };
-    try {
-      const snap = await getDoc(doc(db, "admins", user.uid));
-      if (!snap.exists()) { toast("ഈ അക്കൗണ്ടിന് അഡ്മിൻ അനുമതി ഇല്ല"); await signOut(auth); return; }
-      window.__adminRole = snap.data();
-      if (window.__adminRole.mustChangePassword) go("adminChangePassword");
-      else go("adminDash");
-    } catch (err) { toast("റോൾ ലഭ്യമാക്കാൻ കഴിഞ്ഞില്ല"); }
-  });
-}
+  // ---------------- TABS ----------------
+  const dtabs = ["members", "announce", "blood", "admins", "mains"];
+  document.querySelectorAll(".dtab").forEach(b => b.addEventListener("click", () => {
+    dtabs.forEach(t => $("dpane-" + t).hidden = (t !== b.dataset.dtab));
+    document.querySelectorAll(".dtab").forEach(x => x.classList.toggle("active", x === b));
+  }));
 
-/* ---------------- ആദ്യ പാസ്‌വേഡ് മാറ്റൽ ---------------- */
-registerScreen("adminChangePassword", (el) => {
-  el.innerHTML = `
-    <h1>പുതിയ പാസ്‌വേഡ് സെറ്റ് ചെയ്യുക</h1>
-    <p class="sub">സുരക്ഷയ്ക്കായി, ആദ്യ ലോഗിനിൽ സ്വന്തമായി ഒരു പാസ്‌വേഡ് സെറ്റ് ചെയ്യണം.</p>
-    <form id="pwForm" class="card">
-      <label>പുതിയ പാസ്‌വേഡ് (6+ അക്ഷരം)</label><input type="password" name="pw" minlength="6" required>
-      <div id="pwErr" class="err" hidden></div>
-      <button type="submit" class="btn">സേവ് ചെയ്യുക</button>
-    </form>`;
-  document.getElementById("pwForm").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const pw = new FormData(e.target).get("pw");
+  // ---------------- LOAD ALUMNI ----------------
+  async function loadAlumni() {
+    $("m_tbody").innerHTML = '<tr><td colspan="7" class="loading">ലോഡ് ചെയ്യുന്നു...</td></tr>';
     try {
-      await updatePassword(auth.currentUser, pw);
-      await updateDoc(doc(db, "admins", auth.currentUser.uid), { mustChangePassword: false });
-      window.__adminRole.mustChangePassword = false;
-      toast("പാസ്‌വേഡ് സേവ് ചെയ്തു"); go("adminDash");
+      if (isFull()) {
+        const snap = await fb.get(fb.ref(fb.db, "alumni"));
+        alumniCache = snap.val() || {};
+      } else {
+        const snap = await fb.get(fb.ref(fb.db, "alumni/" + myDistrict));
+        alumniCache = { [myDistrict]: snap.val() || {} };
+      }
+      renderMembers();
     } catch (err) {
-      document.getElementById("pwErr").textContent = "പിശക്: വീണ്ടും ലോഗിൻ ചെയ്ത് ശ്രമിക്കുക."; document.getElementById("pwErr").hidden = false;
+      $("m_tbody").innerHTML = '<tr><td colspan="7" class="loading">ലോഡ് ചെയ്യാനായില്ല: ' + esc(err.message || err) + '</td></tr>';
     }
-  });
-});
-
-/* ---------------- ഡാഷ്ബോർഡ് ---------------- */
-function roleLabel(r) { return (window.ADMIN_ROLES && window.ADMIN_ROLES[r]) || r; }
-function scopeNote(role) {
-  if (role.role === "super" || role.role === "institution") return "എല്ലാ പൂർവ്വ വിദ്യാർത്ഥികളും (ഹുമൈദിയും മറ്റുള്ളവരും) — എല്ലാ ജില്ലയും";
-  if (role.role === "humaidi_central") return "ഹുമൈദി ബിരുദധാരികൾ — എല്ലാ ജില്ലയും";
-  return "ഹുമൈദി ബിരുദധാരികൾ — " + role.district + " ജില്ല മാത്രം";
-}
-async function loadAlumni(role) {
-  let snap;
-  if (role.role === "super" || role.role === "institution") snap = await getDocs(collection(db, "alumni"));
-  else if (role.role === "humaidi_central") snap = await getDocs(query(collection(db, "alumni"), where("degreeType", "==", "humaidi")));
-  else snap = await getDocs(query(collection(db, "alumni"), where("degreeType", "==", "humaidi"), where("district", "==", role.district)));
-  allAlumni = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-}
-
-function filterRows(f) {
-  return allAlumni.filter(r =>
-    (!f.district || r.district === f.district) &&
-    (!f.taluk || (r.taluk || "").toLowerCase().includes(f.taluk.toLowerCase())) &&
-    (!f.panchayat || (r.panchayat || "").toLowerCase().includes(f.panchayat.toLowerCase())) &&
-    (!f.batchYear || String(r.batchYear) === f.batchYear) &&
-    (!f.bloodGroup || r.bloodGroup === f.bloodGroup) &&
-    (!f.degreeType || r.degreeType === f.degreeType) &&
-    (!f.q || (r.name || "").toLowerCase().includes(f.q.toLowerCase()) || (r.phone || "").includes(f.q))
-  );
-}
-
-registerScreen("adminDash", (el) => {
-  const role = window.__adminRole;
-  if (!role) { go("adminLogin"); return; }
-  el.innerHTML = `
-    <div class="row" style="justify-content:space-between;align-items:center">
-      <div><h1 style="margin-bottom:2px">ഡാഷ്ബോർഡ്</h1><span class="badge-role">${esc(roleLabel(role.role))}</span></div>
-      <div class="row">
-        ${(role.role === "super" || role.role === "institution" || role.role === "humaidi_central") ? '<button type="button" class="btn ghost sm" id="goUsers">കമ്മിറ്റി അംഗങ്ങൾ</button>' : ""}
-        <button type="button" class="btn ghost sm" id="logoutBtn">ലോഗ്ഔട്ട്</button>
-      </div>
-    </div>
-    <p class="statline">പരിധി: ${esc(scopeNote(role))}</p>
-    <div class="card">
-      <div class="filters">
-        <input id="fq" placeholder="പേര് / ഫോൺ തിരയുക">
-        ${(role.role === "super" || role.role === "institution" || role.role === "humaidi_central") ? `<select id="fdistrict"><option value="">എല്ലാ ജില്ലയും</option>${KERALA_DISTRICTS.map(d => `<option>${d}</option>`).join("")}</select>` : ""}
-        <input id="ftaluk" placeholder="താലൂക്ക്">
-        <input id="fpanchayat" placeholder="പഞ്ചായത്ത്">
-        <input id="fbatch" type="number" placeholder="ബാച്ച് വർഷം">
-        <select id="fblood"><option value="">എല്ലാ രക്ത ഗ്രൂപ്പും</option>${BLOOD_GROUPS.map(b => `<option>${b}</option>`).join("")}</select>
-        ${(role.role === "super" || role.role === "institution") ? `<select id="fdegree"><option value="">എല്ലാ ബിരുദവും</option><option value="humaidi">ഹുമൈദി</option><option value="other">മറ്റ്</option></select>` : ""}
-        <button type="button" class="btn sm" id="addAlumnus">+ പുതിയ രേഖ ചേർക്കുക</button>
-      </div>
-      <div id="tableHost" class="loading">ലോഡ് ചെയ്യുന്നു...</div>
-    </div>`;
-  document.getElementById("logoutBtn").addEventListener("click", () => signOut(auth));
-  const goUsersBtn = document.getElementById("goUsers");
-  if (goUsersBtn) goUsersBtn.addEventListener("click", () => go("adminUsers"));
-  document.getElementById("addAlumnus").addEventListener("click", () => openAlumnusModal(null));
-
-  function currentFilters() {
-    return {
-      q: document.getElementById("fq").value.trim(),
-      district: role.role === "district" ? role.district : (document.getElementById("fdistrict")?.value || ""),
-      taluk: document.getElementById("ftaluk").value.trim(),
-      panchayat: document.getElementById("fpanchayat").value.trim(),
-      batchYear: document.getElementById("fbatch").value.trim(),
-      bloodGroup: document.getElementById("fblood").value,
-      degreeType: document.getElementById("fdegree")?.value || (role.role === "humaidi_central" || role.role === "district" ? "humaidi" : "")
-    };
   }
-  function renderTable() {
-    const rows = filterRows(currentFilters());
-    const host = document.getElementById("tableHost");
-    if (!rows.length) { host.innerHTML = '<p class="statline">ഫലങ്ങളൊന്നും ഇല്ല.</p>'; return; }
-    host.innerHTML = `<p class="statline">${rows.length} രേഖകൾ</p><div style="overflow:auto"><table>
-      <tr><th>പേര്</th><th>ഫോൺ</th><th>ബാച്ച്</th><th>ജില്ല</th><th>ബിരുദം</th><th>ജോലി</th><th></th></tr>
-      ${rows.map(r => `<tr>
-        <td>${esc(r.name)}</td><td>${esc(r.phone)}</td><td>${esc(r.batchYear)}</td><td>${esc(r.district)}</td>
-        <td><span class="tag ${r.degreeType === "other" ? "other" : ""}">${r.degreeType === "humaidi" ? "ഹുമൈദി" : "മറ്റ്"}</span></td>
-        <td>${r.hasJob === "yes" ? esc(r.jobTitle || "ഉണ്ട്") : "ഇല്ല"}</td>
-        <td><button type="button" class="btn ghost sm" data-view="${r.id}">കാണുക</button></td>
-      </tr>`).join("")}
-    </table></div>`;
-    host.querySelectorAll("[data-view]").forEach(b => b.addEventListener("click", () => openAlumnusModal(allAlumni.find(a => a.id === b.dataset.view))));
+
+  function flatAlumni() {
+    const out = [];
+    Object.keys(alumniCache).forEach(dist => {
+      const bucket = alumniCache[dist] || {};
+      Object.keys(bucket).forEach(id => out.push({ id, district: dist, ...bucket[id] }));
+    });
+    return out;
   }
-  el.querySelectorAll("#fq,#ftaluk,#fpanchayat,#fbatch").forEach(i => i.addEventListener("input", renderTable));
-  el.querySelectorAll("#fdistrict,#fblood,#fdegree").forEach(i => i && i.addEventListener("change", renderTable));
 
-  loadAlumni(role).then(renderTable).catch(err => { document.getElementById("tableHost").innerHTML = '<p class="err">ഡാറ്റ ലഭ്യമാക്കാൻ കഴിഞ്ഞില്ല: ' + esc(err.message) + '</p>'; });
-});
+  function renderMembers() {
+    let list = flatAlumni();
+    const fDist = $("m_district").value, fBatch = $("m_batch").value, fAppr = $("m_approval").value,
+      fBlood = $("m_blood").value, fType = $("m_studytype").value, fSearch = $("m_search").value.trim().toLowerCase();
+    if (fDist) list = list.filter(a => a.district === fDist);
+    if (fBatch) list = list.filter(a => String(a.batch) === String(fBatch));
+    if (fAppr) list = list.filter(a => a.approval === fAppr);
+    if (fBlood) list = list.filter(a => a.bloodGroup === fBlood);
+    if (fType) list = list.filter(a => a.studyType === fType);
+    if (fSearch) list = list.filter(a => (a.name || "").toLowerCase().includes(fSearch) || (a.phone || "").includes(fSearch));
+    list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
 
-/* ---------------- അലുമ്നസ് മോഡൽ (കാണുക / തിരുത്തുക / ചേർക്കുക) ---------------- */
-function openAlumnusModal(rec) {
-  const isNew = !rec;
-  const v = rec || {};
-  const role = window.__adminRole;
-  const bg = document.createElement("div"); bg.className = "modalbg";
-  bg.innerHTML = `<div class="modal">
-    <div class="modalhead"><h2 style="margin:0">${isNew ? "പുതിയ രേഖ" : esc(v.name)}</h2><button type="button" class="closex">✕</button></div>
-    <form id="aForm">
-      <label>പേര് *</label><input name="name" required value="${esc(v.name)}">
+    $("m_stat").textContent = list.length + " അംഗങ്ങൾ കണ്ടെത്തി";
+    if (!list.length) {
+      $("m_tbody").innerHTML = '<tr><td colspan="7" class="loading">ഒന്നും കണ്ടെത്തിയില്ല</td></tr>';
+      return;
+    }
+    $("m_tbody").innerHTML = list.map(a => `
+      <tr data-id="${a.id}" data-district="${esc(a.district)}" class="memRow" style="cursor:pointer">
+        <td>${esc(a.name)}</td>
+        <td>${esc(a.phone)}</td>
+        <td>${esc(a.district)}</td>
+        <td>${esc(a.batch)}</td>
+        <td><span class="tag ${a.studyType === "humaidi_only" ? "other" : ""}">${a.studyType === "humaidi_only" ? "ഹുമൈദി മാത്രം" : "ദഅ്‌വ മുതൽ"}</span></td>
+        <td>${a.approval === "approved" ? '<span class="tag">അംഗീകരിച്ചു</span>' : '<span class="tag pending">കാത്തിരിക്കുന്നു</span>'}</td>
+        <td><button class="btn sm ghost openMemBtn">കാണുക</button></td>
+      </tr>`).join("");
+    document.querySelectorAll(".openMemBtn").forEach(btn => btn.addEventListener("click", (e) => {
+      const tr = e.target.closest("tr");
+      openMemberModal(tr.dataset.district, tr.dataset.id);
+    }));
+  }
+
+  ["m_district", "m_batch", "m_approval", "m_blood", "m_studytype"].forEach(id => $(id).addEventListener("change", renderMembers));
+  $("m_search").addEventListener("input", renderMembers);
+
+  // ---------------- MEMBER MODAL ----------------
+  function openMemberModal(district, id) {
+    const rec = (alumniCache[district] || {})[id];
+    if (!rec) return;
+    const canEdit = isFull() || myDistrict === district;
+    $("memForm").innerHTML = `
       <div class="grid2">
-        <div><label>ഫോൺ *</label><input name="phone" required value="${esc(v.phone)}"></div>
-        <div><label>ഇമെയിൽ</label><input type="email" name="email" value="${esc(v.email)}"></div>
-      </div>
-      <div class="grid2">
-        <div><label>സ്ഥലം *</label><input name="place" required value="${esc(v.place)}"></div>
-        <div><label>പോസ്റ്റ് ഓഫീസ്</label><input name="postOffice" value="${esc(v.postOffice)}"></div>
-        <div><label>പഞ്ചായത്ത് *</label><input name="panchayat" required value="${esc(v.panchayat)}"></div>
-        <div><label>താലൂക്ക് *</label><input name="taluk" required value="${esc(v.taluk)}"></div>
-        <div><label>ജില്ല *</label><select name="district" required ${role.role === "district" ? "disabled" : ""}>${KERALA_DISTRICTS.map(d => `<option ${d === (v.district || role.district) ? "selected" : ""}>${d}</option>`).join("")}</select></div>
-        <div><label>സംസ്ഥാനം</label><input name="state" value="${esc(v.state || "കേരളം")}"></div>
-      </div>
-      <label>ബിരുദ വിഭാഗം *</label>
-      <div class="radiorow">
-        <label><input type="radio" name="degreeType" value="humaidi" ${v.degreeType === "humaidi" || !v.degreeType ? "checked" : ""} ${role.role === "district" || role.role === "humaidi_central" ? "disabled" : ""}> ഹുമൈദി</label>
-        <label><input type="radio" name="degreeType" value="other" ${v.degreeType === "other" ? "checked" : ""} ${role.role === "district" || role.role === "humaidi_central" ? "disabled" : ""}> മറ്റ്</label>
-      </div>
-      <label>ബാച്ച് വർഷം *</label><input name="batchYear" type="number" required value="${esc(v.batchYear)}">
-      <label>മതപരമായി പഠിച്ചത്</label><textarea name="religiousEdu">${esc(v.religiousEdu)}</textarea>
-      <label>ഭൗതികപരമായി പഠിച്ചത്</label><textarea name="secularEdu">${esc(v.secularEdu)}</textarea>
-      <label>മറ്റ് കോഴ്സുകൾ</label><textarea name="otherCourses">${esc(v.otherCourses)}</textarea>
-      <div class="grid2">
-        <div><label>രക്ത ഗ്രൂപ്പ്</label><select name="bloodGroup"><option value="">—</option>${BLOOD_GROUPS.map(b => `<option ${b === v.bloodGroup ? "selected" : ""}>${b}</option>`).join("")}</select></div>
-        <div><label>വൈവാഹിക നില</label>
-          <div class="radiorow">
-            <label><input type="radio" name="marital" value="married" ${v.marital === "married" ? "checked" : ""}> വിവാഹിതം</label>
-            <label><input type="radio" name="marital" value="unmarried" ${v.marital === "unmarried" ? "checked" : ""}> അല്ല</label>
-          </div>
-        </div>
-      </div>
-      <label>മക്കൾ</label><input type="number" min="0" name="childrenCount" value="${esc(v.childrenCount || 0)}">
-      <label>ജോലി ഉണ്ടോ?</label>
-      <div class="radiorow">
-        <label><input type="radio" name="hasJob" value="yes" ${v.hasJob === "yes" ? "checked" : ""}> ഉണ്ട്</label>
-        <label><input type="radio" name="hasJob" value="no" ${v.hasJob === "no" ? "checked" : ""}> ഇല്ല</label>
+        <div><label style="margin-top:0">പേര്</label><input id="mf_name" value="${esc(rec.name)}" ${canEdit ? "" : "disabled"}></div>
+        <div><label style="margin-top:0">ഫോൺ</label><input id="mf_phone" value="${esc(rec.phone)}" ${canEdit ? "" : "disabled"}></div>
       </div>
       <div class="grid2">
-        <div><label>ജോലി / തസ്തിക</label><input name="jobTitle" value="${esc(v.jobTitle)}"></div>
-        <div><label>ജോലി സ്ഥലം</label><input name="jobLocation" value="${esc(v.jobLocation)}"></div>
+        <div><label>ജില്ല</label><input value="${esc(district)}" disabled></div>
+        <div><label>ബാച്ച്</label><input id="mf_batch" type="number" value="${esc(rec.batch)}" ${canEdit ? "" : "disabled"}></div>
       </div>
+      <label>പഠന വിഭാഗം</label>
+      <select id="mf_studytype" ${canEdit ? "" : "disabled"}>
+        <option value="dawa" ${rec.studyType !== "humaidi_only" ? "selected" : ""}>ദഅ്‌വ മുതൽ മൻശഅയിൽ</option>
+        <option value="humaidi_only" ${rec.studyType === "humaidi_only" ? "selected" : ""}>ഹുമൈദി കോഴ്സിന് മാത്രം</option>
+      </select>
+      <div id="mf_prevWrap" ${rec.studyType === "humaidi_only" ? "" : "hidden"}>
+        <label>മുമ്പ് പഠിച്ച സ്ഥാപനം</label>
+        <input id="mf_prevInstitution" value="${esc(rec.prevInstitution || "")}" ${canEdit ? "" : "disabled"}>
+        <label>ഏത് ഉസ്താദിന്റെ കീഴിൽ</label>
+        <input id="mf_prevUstad" value="${esc(rec.prevUstad || "")}" ${canEdit ? "" : "disabled"}>
+      </div>
+      <label>വൈവാഹിക നില</label>
+      <select id="mf_marital" ${canEdit ? "" : "disabled"}>
+        ${D.MARITAL_STATUS.map(m => `<option ${rec.marital === m ? "selected" : ""}>${esc(m)}</option>`).join("")}
+      </select>
+      <div class="grid2">
+        <div><label>ജോലി</label><input id="mf_job" value="${esc(rec.job || "")}" ${canEdit ? "" : "disabled"}></div>
+        <div><label>ജോലി സ്ഥലം</label><input id="mf_jobplace" value="${esc(rec.jobPlace || "")}" ${canEdit ? "" : "disabled"}></div>
+      </div>
+      <div class="grid2">
+        <div><label>മതപരമായ തുടർ വിദ്യാഭ്യാസം</label><input id="mf_religiousEdu" value="${esc(rec.religiousEdu || "")}" ${canEdit ? "" : "disabled"}></div>
+        <div><label>ഭൗതിക വിദ്യാഭ്യാസം</label><input id="mf_secularEdu" value="${esc(rec.secularEdu || "")}" ${canEdit ? "" : "disabled"}></div>
+      </div>
+      <label>ബ്ലഡ് ഗ്രൂപ്പ്</label>
+      <select id="mf_blood" ${canEdit ? "" : "disabled"}>
+        <option value="">-</option>
+        ${D.BLOOD_GROUPS.map(b => `<option ${rec.bloodGroup === b ? "selected" : ""}>${esc(b)}</option>`).join("")}
+      </select>
+      <label>വിലാസം</label>
+      <textarea id="mf_address" ${canEdit ? "" : "disabled"}>${esc(rec.address || "")}</textarea>
+      <label>ലോഗിൻ അക്ഷരം <small>(അംഗം ലോഗിൻ ചെയ്യാൻ ഫോണിനൊപ്പം നൽകുന്നത് — മറന്നുപോയാൽ ഇവിടെ നിന്ന് മാറ്റിക്കൊടുക്കാം)</small></label>
+      <input id="mf_loginLetter" value="${esc(rec.loginLetter || "")}" ${canEdit ? "" : "disabled"}>
+      ${canEdit ? `
       <div class="row" style="margin-top:18px">
-        <button type="submit" class="btn" style="flex:1">${isNew ? "ചേർക്കുക" : "സേവ് ചെയ്യുക"}</button>
-        ${!isNew ? '<button type="button" class="btn danger" id="delBtn" style="flex:0 0 auto">🗑️</button>' : ""}
-      </div>
-    </form>
-  </div>`;
-  document.body.appendChild(bg);
-  bg.querySelector(".closex").addEventListener("click", () => bg.remove());
-  bg.addEventListener("click", (e) => { if (e.target === bg) bg.remove(); });
-  const delBtn = bg.querySelector("#delBtn");
-  if (delBtn) delBtn.addEventListener("click", async () => {
-    if (!confirm("ഈ രേഖ ഡിലീറ്റ് ചെയ്യണോ?")) return;
-    await deleteDoc(doc(db, "alumni", rec.id));
-    allAlumni = allAlumni.filter(a => a.id !== rec.id);
-    bg.remove(); toast("ഡിലീറ്റ് ചെയ്തു"); go("adminDash");
-  });
-  bg.querySelector("#aForm").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const fd = new FormData(e.target);
-    const data = Object.fromEntries(fd.entries());
-    data.childrenCount = Number(data.childrenCount || 0);
-    data.batchYear = Number(data.batchYear);
-    if (role.role === "district") { data.district = role.district; data.degreeType = "humaidi"; }
-    if (role.role === "humaidi_central") data.degreeType = "humaidi";
-    data.updatedAt = serverTimestamp();
-    try {
-      if (isNew) { data.createdAt = serverTimestamp(); data.source = "admin"; await setDoc(doc(collection(db, "alumni")), data); }
-      else await updateDoc(doc(db, "alumni", rec.id), data);
-      toast("സേവ് ചെയ്തു"); bg.remove(); go("adminDash");
-    } catch (err) { toast("പിശക്: " + err.message); }
-  });
-}
+        ${rec.approval !== "approved" ? '<button type="button" class="btn sm" id="mf_approve">✅ അംഗീകരിക്കുക</button>' : ""}
+        <button type="submit" class="btn sm ghost">സേവ് ചെയ്യുക</button>
+        <button type="button" class="btn sm danger" id="mf_delete">🗑️ നീക്കം ചെയ്യുക</button>
+      </div>` : '<p class="help">നിങ്ങളുടെ ജില്ലയിലെ അംഗം അല്ലാത്തതിനാൽ തിരുത്താൻ കഴിയില്ല.</p>'}
+      <div class="err" id="mf_err" hidden></div>
+    `;
 
-/* ---------------- കമ്മിറ്റി അംഗങ്ങൾ (യൂസർ മാനേജ്മെന്റ്) ---------------- */
-function addableRole(myRole) {
-  if (myRole === "super") return "institution";
-  if (myRole === "institution") return "humaidi_central";
-  if (myRole === "humaidi_central") return "district";
-  return null;
-}
-registerScreen("adminUsers", (el) => {
-  const role = window.__adminRole;
-  const nextRole = addableRole(role.role);
-  el.innerHTML = `
-    <div class="row" style="justify-content:space-between;align-items:center">
-      <h1>കമ്മിറ്റി അംഗങ്ങൾ</h1>
-      <button type="button" class="btn ghost sm" id="backDash">◂ ഡാഷ്ബോർഡ്</button>
-    </div>
-    ${nextRole ? `<div class="card">
-      <h2 style="margin-top:0">പുതിയ ${esc(roleLabel(nextRole))} ചേർക്കുക</h2>
-      <form id="newAdminForm">
-        <label>പേര്</label><input name="name" required>
-        <label>ഇമെയിൽ</label><input type="email" name="email" required>
-        <label>തുടക്ക പാസ്‌വേഡ് (6+ അക്ഷരം)</label><input type="password" name="pw" minlength="6" required>
-        ${nextRole === "district" ? `<label>ജില്ല</label><select name="district" required>${KERALA_DISTRICTS.map(d => `<option>${d}</option>`).join("")}</select>` : ""}
-        <div id="newAdminErr" class="err" hidden></div>
-        <button type="submit" class="btn">ചേർക്കുക</button>
-      </form>
-    </div>` : ""}
-    <div class="card"><h2 style="margin-top:0">നിലവിലെ അംഗങ്ങൾ</h2><div id="userList" class="loading">ലോഡ് ചെയ്യുന്നു...</div></div>`;
-  document.getElementById("backDash").addEventListener("click", () => go("adminDash"));
+    const studytypeSel = $("mf_studytype");
+    if (studytypeSel) studytypeSel.addEventListener("change", () => { $("mf_prevWrap").hidden = studytypeSel.value !== "humaidi_only"; });
 
-  const form = document.getElementById("newAdminForm");
-  if (form) form.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const fd = new FormData(form);
-    const errEl = document.getElementById("newAdminErr"); errEl.hidden = true;
-    try {
-      // പ്രാഥമിക അഡ്മിന്റെ ലോഗിൻ നിലനിർത്താൻ ഒരു secondary Firebase app ഉപയോഗിച്ചാണ് പുതിയ യൂസറെ ഉണ്ടാക്കുന്നത്
-      const secondary = initializeApp(window.FIREBASE_CONFIG, "secondary-" + Date.now());
-      const secAuth = getAuth2(secondary);
-      const cred = await createUserWithEmailAndPassword(secAuth, fd.get("email"), fd.get("pw"));
-      const uid = cred.user.uid;
-      await secAuth.signOut();
-      await setDoc(doc(db, "admins", uid), {
-        name: fd.get("name"), email: fd.get("email"), role: nextRole,
-        district: nextRole === "district" ? fd.get("district") : null,
-        createdBy: role, mustChangePassword: true, createdAt: serverTimestamp()
+    if (canEdit) {
+      $("memForm").onsubmit = async (e) => {
+        e.preventDefault();
+        const oldPhone = rec.phone;
+        const updates = {
+          name: $("mf_name").value.trim(),
+          phone: $("mf_phone").value.trim(),
+          batch: Number($("mf_batch").value),
+          studyType: $("mf_studytype").value,
+          prevInstitution: $("mf_studytype").value === "humaidi_only" ? $("mf_prevInstitution").value.trim() : "",
+          prevUstad: $("mf_studytype").value === "humaidi_only" ? $("mf_prevUstad").value.trim() : "",
+          marital: $("mf_marital").value,
+          job: $("mf_job").value.trim(),
+          jobPlace: $("mf_jobplace").value.trim(),
+          religiousEdu: $("mf_religiousEdu").value.trim(),
+          secularEdu: $("mf_secularEdu").value.trim(),
+          bloodGroup: $("mf_blood").value,
+          address: $("mf_address").value.trim(),
+          loginLetter: $("mf_loginLetter").value.trim() || rec.loginLetter || ""
+        };
+        try {
+          await fb.update(fb.ref(fb.db, "alumni/" + district + "/" + id), updates);
+          alumniCache[district][id] = { ...alumniCache[district][id], ...updates };
+          if (alumniCache[district][id].approval === "approved") {
+            await syncDirectoryEntry(district, id, alumniCache[district][id]);
+            if (oldPhone && oldPhone !== updates.phone) await removeMemberAuth(oldPhone);
+            await syncMemberAuth(district, id, alumniCache[district][id]);
+          }
+          renderMembers();
+          closeMemberModal();
+          toast("✅ വിവരങ്ങൾ അപ്ഡേറ്റ് ചെയ്തു");
+        } catch (err) {
+          $("mf_err").textContent = "പിശക്: " + (err.message || err);
+          $("mf_err").hidden = false;
+        }
+      };
+      const approveBtn = $("mf_approve");
+      if (approveBtn) approveBtn.addEventListener("click", async () => {
+        try {
+          await fb.update(fb.ref(fb.db, "alumni/" + district + "/" + id), { approval: "approved" });
+          alumniCache[district][id].approval = "approved";
+          await syncDirectoryEntry(district, id, alumniCache[district][id]);
+          await syncMemberAuth(district, id, alumniCache[district][id]);
+          renderMembers(); closeMemberModal();
+          toast("✅ അംഗീകരിച്ചു (ഡയറക്ടറിയിലും ലോഗിനിലും ഉൾപ്പെടുത്തി)");
+        } catch (err) { toast("പിശക്: " + (err.message || err)); }
       });
-      toast("ചേർത്തു"); form.reset(); loadUsers();
-    } catch (err) { errEl.textContent = "പിശക്: " + err.message; errEl.hidden = false; }
+      $("mf_delete").addEventListener("click", async () => {
+        if (!confirm(rec.name + " എന്ന അംഗത്തെ ശരിക്കും നീക്കം ചെയ്യണോ?")) return;
+        try {
+          await fb.remove(fb.ref(fb.db, "alumni/" + district + "/" + id));
+          await removeDirectoryEntry(district, id);
+          await removeMemberAuth(rec.phone);
+          delete alumniCache[district][id];
+          renderMembers(); closeMemberModal();
+          toast("🗑️ നീക്കം ചെയ്തു");
+        } catch (err) { toast("പിശക്: " + (err.message || err)); }
+      });
+    }
+    $("memModalBg").hidden = false;
+  }
+  function closeMemberModal() { $("memModalBg").hidden = true; }
+  $("memModalClose").addEventListener("click", closeMemberModal);
+  $("memModalBg").addEventListener("click", (e) => { if (e.target.id === "memModalBg") closeMemberModal(); });
+
+  // ---------------- ANNOUNCEMENTS ----------------
+  function buildAnnounceScopeRadios(full) {
+    const opts = full ? [
+      { id: "all", label: "എല്ലാ ഹുമൈദികൾക്കും" },
+      { id: "district", label: "ഒരു ജില്ലയിലെ എല്ലാവർക്കും" },
+      { id: "batch", label: "ഒരു ബാച്ചിന് (എല്ലാ ജില്ലയിലും)" },
+      { id: "district_batch", label: "ഒരു ജില്ലയിലെ ഒരു ബാച്ചിന്" }
+    ] : [
+      { id: "district", label: "എന്റെ ജില്ലയിലെ എല്ലാവർക്കും" },
+      { id: "district_batch", label: "എന്റെ ജില്ലയിലെ ഒരു ബാച്ചിന്" }
+    ];
+    $("an_scopeRadios").innerHTML = opts.map((o, i) => `
+      <label><input type="radio" name="an_scope" value="${o.id}" ${i === 0 ? "checked" : ""}> ${o.label}</label>`).join("");
+    fillSelect($("an_scopeDistrict"), D.DISTRICTS, null);
+    updateAnnounceScopeUI();
+    document.querySelectorAll('input[name="an_scope"]').forEach(r => r.addEventListener("change", updateAnnounceScopeUI));
+    loadSentAnnouncements();
+  }
+  function updateAnnounceScopeUI() {
+    const val = (document.querySelector('input[name="an_scope"]:checked') || {}).value;
+    $("an_districtWrap").hidden = !(val === "district" || val === "district_batch") || !isFull();
+    $("an_batchWrap").hidden = !(val === "batch" || val === "district_batch");
+  }
+
+  $("annForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    $("annErr").hidden = true;
+    const scopeType = (document.querySelector('input[name="an_scope"]:checked') || {}).value;
+    const title = $("an_title").value.trim(), body = $("an_body").value.trim();
+    if (!title || !body) { $("annErr").textContent = "തലക്കെട്ടും വിവരണവും നൽകുക."; $("annErr").hidden = false; return; }
+
+    const record = { title, body, scopeType, createdAt: Date.now(), createdBy: myUid, createdByName: myName };
+    if (scopeType === "district") record.scopeDistrict = isFull() ? $("an_scopeDistrict").value : myDistrict;
+    if (scopeType === "batch") record.scopeBatch = Number($("an_scopeBatch").value);
+    if (scopeType === "district_batch") {
+      record.scopeDistrict = isFull() ? $("an_scopeDistrict").value : myDistrict;
+      record.scopeBatch = Number($("an_scopeBatch").value);
+    }
+    if ((scopeType === "district" || scopeType === "district_batch") && !record.scopeDistrict) {
+      $("annErr").textContent = "ജില്ല തിരഞ്ഞെടുക്കുക."; $("annErr").hidden = false; return;
+    }
+    if ((scopeType === "batch" || scopeType === "district_batch") && !record.scopeBatch) {
+      $("annErr").textContent = "ബാച്ച് നൽകുക."; $("annErr").hidden = false; return;
+    }
+
+    try {
+      const newRef = fb.push(fb.ref(fb.db, "announcements"));
+      await fb.set(newRef, record);
+      $("annForm").reset();
+      updateAnnounceScopeUI();
+      toast("📢 അറിയിപ്പ് അയച്ചു");
+      loadSentAnnouncements();
+    } catch (err) {
+      $("annErr").textContent = "പിശക്: " + (err.message || err);
+      $("annErr").hidden = false;
+    }
   });
 
-  async function loadUsers() {
-    const host = document.getElementById("userList");
+  async function loadSentAnnouncements() {
+    $("sentAnnList").innerHTML = '<div class="loading">ലോഡ് ചെയ്യുന്നു...</div>';
     try {
-      const snap = await getDocs(collection(db, "admins"));
-      let list = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-      if (role.role === "humaidi_central") list = list.filter(u => u.role === "district");
-      else if (role.role === "institution") list = list.filter(u => u.role === "humaidi_central" || u.role === "district");
-      else if (role.role === "super") list = list.filter(u => u.role !== "super");
-      if (!list.length) { host.innerHTML = '<p class="statline">ആരെയും ചേർത്തിട്ടില്ല.</p>'; return; }
-      host.innerHTML = `<table><tr><th>പേര്</th><th>ഇമെയിൽ</th><th>റോൾ</th><th>ജില്ല</th></tr>
-        ${list.map(u => `<tr><td>${esc(u.name)}</td><td>${esc(u.email)}</td><td>${esc(roleLabel(u.role))}</td><td>${esc(u.district || "—")}</td></tr>`).join("")}
-      </table>`;
-    } catch (err) { host.innerHTML = '<p class="err">ലഭ്യമാക്കാൻ കഴിഞ്ഞില്ല: ' + esc(err.message) + '</p>'; }
+      const snap = await fb.get(fb.ref(fb.db, "announcements"));
+      const val = snap.val() || {};
+      let list = Object.keys(val).map(k => ({ id: k, ...val[k] }));
+      if (!isFull()) list = list.filter(a => a.createdBy === myUid || a.scopeDistrict === myDistrict);
+      list.sort((a, b) => b.createdAt - a.createdAt);
+      if (!list.length) { $("sentAnnList").innerHTML = '<div class="loading">ഇതുവരെ അറിയിപ്പുകൾ ഇല്ല.</div>'; return; }
+      $("sentAnnList").innerHTML = list.map(a => `
+        <div class="annote">
+          <div class="scope">${scopeLabel(a)}</div>
+          <h3>${esc(a.title)}</h3><p>${esc(a.body)}</p>
+          <time>${new Date(a.createdAt).toLocaleDateString("ml-IN", { year: "numeric", month: "long", day: "numeric" })} &middot; ${esc(a.createdByName || "")}</time>
+        </div>`).join("");
+    } catch (err) {
+      $("sentAnnList").innerHTML = '<div class="loading">പിശക്: ' + esc(err.message || err) + '</div>';
+    }
   }
-  loadUsers();
-});
+  function scopeLabel(a) {
+    if (a.scopeType === "all") return "എല്ലാവർക്കും";
+    if (a.scopeType === "district") return "ജില്ല: " + a.scopeDistrict;
+    if (a.scopeType === "batch") return "ബാച്ച്: " + a.scopeBatch;
+    if (a.scopeType === "district_batch") return "ജില്ല: " + a.scopeDistrict + " · ബാച്ച്: " + a.scopeBatch;
+    return "";
+  }
+
+  // ---------------- BLOOD GROUP SEARCH ----------------
+  async function runBloodSearch() {
+    const group = $("b_group").value;
+    if (!group) { $("b_tbody").innerHTML = '<tr><td colspan="4" class="loading">ബ്ലഡ് ഗ്രൂപ്പ് തിരഞ്ഞെടുക്കുക</td></tr>'; return; }
+    let list = flatAlumni().filter(a => a.bloodGroup === group && a.approval === "approved");
+    const distFilter = isFull() ? $("b_district").value : myDistrict;
+    if (distFilter) list = list.filter(a => a.district === distFilter);
+    $("b_stat").textContent = list.length + " പേർ കണ്ടെത്തി (" + group + ")";
+    if (!list.length) { $("b_tbody").innerHTML = '<tr><td colspan="4" class="loading">ആരെയും കണ്ടെത്തിയില്ല</td></tr>'; return; }
+    $("b_tbody").innerHTML = list.map(a => `<tr><td>${esc(a.name)}</td><td>${esc(a.phone)}</td><td>${esc(a.district)}</td><td><span class="tag blood">${esc(a.bloodGroup)}</span></td></tr>`).join("");
+  }
+  $("b_group").addEventListener("change", runBloodSearch);
+  $("b_district").addEventListener("change", runBloodSearch);
+
+  // ---------------- DISTRICT ADMINS (owner + main) ----------------
+  async function loadAdmins() {
+    $("adminsTbody").innerHTML = '<tr><td colspan="4" class="loading">ലോഡ് ചെയ്യുന്നു...</td></tr>';
+    try {
+      const snap = await fb.get(fb.ref(fb.db, "admins/district"));
+      districtAdminsCache = snap.val() || {};
+      const list = Object.keys(districtAdminsCache).map(uid => ({ uid, ...districtAdminsCache[uid] }));
+      if (!list.length) { $("adminsTbody").innerHTML = '<tr><td colspan="4" class="loading">ഇതുവരെ ജില്ലാ അഡ്മിൻമാർ ഇല്ല</td></tr>'; return; }
+      $("adminsTbody").innerHTML = list.map(a => `<tr><td>${esc(a.name)}</td><td>${esc(a.district)}</td><td>${esc(a.phone)}</td><td><button class="btn sm danger rmDistAdmin" data-uid="${a.uid}" data-name="${esc(a.name)}">നീക്കം ചെയ്യുക</button></td></tr>`).join("");
+      document.querySelectorAll(".rmDistAdmin").forEach(btn => btn.addEventListener("click", async () => {
+        if (!confirm(btn.dataset.name + " എന്ന ജില്ലാ അഡ്മിനെ നീക്കം ചെയ്യണോ?")) return;
+        try {
+          await fb.remove(fb.ref(fb.db, "admins/district/" + btn.dataset.uid));
+          toast("🗑️ നീക്കം ചെയ്തു");
+          loadAdmins();
+        } catch (err) { toast("പിശക്: " + (err.message || err)); }
+      }));
+    } catch (err) {
+      $("adminsTbody").innerHTML = '<tr><td colspan="4" class="loading">പിശക്: ' + esc(err.message || err) + '</td></tr>';
+    }
+  }
+
+  $("addAdminForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    $("addAdminErr").hidden = true;
+    const name = $("na_name").value.trim(), district = $("na_district").value,
+      phone = $("na_phone").value.trim(), pass = $("na_pass").value;
+    if (!name || !district || !/^[6-9]\d{9}$/.test(phone) || pass.length < 6) {
+      $("addAdminErr").textContent = "എല്ലാ കോളങ്ങളും ശരിയായി പൂരിപ്പിക്കുക (10 അക്ക ഫോൺ നമ്പർ, പാസ്‌വേഡ് ചുരുങ്ങിയത് 6 അക്ഷരം)."; $("addAdminErr").hidden = false; return;
+    }
+    const btn = e.target.querySelector('button[type="submit"]');
+    btn.disabled = true; btn.textContent = "ചേർക്കുന്നു...";
+    try {
+      const uid = await fb.createAuthUserWithPhone(phone, pass);
+      await fb.set(fb.ref(fb.db, "admins/district/" + uid), { district, name, phone });
+      $("addAdminForm").reset();
+      toast("✅ ജില്ലാ അഡ്മിൻ ചേർത്തു");
+      loadAdmins();
+    } catch (err) {
+      $("addAdminErr").textContent = "പിശക്: " + (err.message || err);
+      $("addAdminErr").hidden = false;
+    } finally {
+      btn.disabled = false; btn.textContent = "അഡ്മിൻ ചേർക്കുക";
+    }
+  });
+
+  // ---------------- MAIN COMMITTEE (owner only) ----------------
+  async function loadMains() {
+    $("mainsTbody").innerHTML = '<tr><td colspan="3" class="loading">ലോഡ് ചെയ്യുന്നു...</td></tr>';
+    try {
+      const snap = await fb.get(fb.ref(fb.db, "admins/main"));
+      mainAdminsCache = snap.val() || {};
+      const list = Object.keys(mainAdminsCache).map(uid => ({ uid, ...mainAdminsCache[uid] }));
+      if (!list.length) { $("mainsTbody").innerHTML = '<tr><td colspan="3" class="loading">ഇതുവരെ മെയിൻ കമ്മിറ്റി അംഗങ്ങൾ ഇല്ല</td></tr>'; return; }
+      $("mainsTbody").innerHTML = list.map(a => `<tr><td>${esc(a.name)}</td><td>${esc(a.phone)}</td><td><button class="btn sm danger rmMain" data-uid="${a.uid}" data-name="${esc(a.name)}">നീക്കം ചെയ്യുക</button></td></tr>`).join("");
+      document.querySelectorAll(".rmMain").forEach(btn => btn.addEventListener("click", async () => {
+        if (!confirm(btn.dataset.name + " എന്ന മെയിൻ കമ്മിറ്റി അംഗത്തെ നീക്കം ചെയ്യണോ?")) return;
+        try {
+          await fb.remove(fb.ref(fb.db, "admins/main/" + btn.dataset.uid));
+          toast("🗑️ നീക്കം ചെയ്തു");
+          loadMains();
+        } catch (err) { toast("പിശക്: " + (err.message || err)); }
+      }));
+    } catch (err) {
+      $("mainsTbody").innerHTML = '<tr><td colspan="3" class="loading">പിശക്: ' + esc(err.message || err) + '</td></tr>';
+    }
+  }
+
+  $("addMainForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    $("addMainErr").hidden = true;
+    const name = $("nm_name").value.trim(), phone = $("nm_phone").value.trim(), pass = $("nm_pass").value;
+    if (!name || !/^[6-9]\d{9}$/.test(phone) || pass.length < 6) {
+      $("addMainErr").textContent = "എല്ലാ കോളങ്ങളും ശരിയായി പൂരിപ്പിക്കുക (10 അക്ക ഫോൺ നമ്പർ, പാസ്‌വേഡ് ചുരുങ്ങിയത് 6 അക്ഷരം)."; $("addMainErr").hidden = false; return;
+    }
+    const btn = e.target.querySelector('button[type="submit"]');
+    btn.disabled = true; btn.textContent = "ചേർക്കുന്നു...";
+    try {
+      const uid = await fb.createAuthUserWithPhone(phone, pass);
+      await fb.set(fb.ref(fb.db, "admins/main/" + uid), { name, phone });
+      $("addMainForm").reset();
+      toast("✅ മെയിൻ കമ്മിറ്റിയിൽ ചേർത്തു");
+      loadMains();
+    } catch (err) {
+      $("addMainErr").textContent = "പിശക്: " + (err.message || err);
+      $("addMainErr").hidden = false;
+    } finally {
+      btn.disabled = false; btn.textContent = "മെയിൻ കമ്മിറ്റിയിൽ ചേർക്കുക";
+    }
+  });
+
+  // ---------------- PRINT / PDF ----------------
+  function buildPrintTable(title, rows, columns) {
+    const head = columns.map(c => `<th>${esc(c.label)}</th>`).join("");
+    const body = rows.map(r => `<tr>${columns.map(c => `<td>${esc(r[c.key] ?? "")}</td>`).join("")}</tr>`).join("");
+    $("printArea").innerHTML = `
+      <h2 style="font-family:sans-serif">All Humaidees — ${esc(title)}</h2>
+      <p style="font-family:sans-serif;color:#555">ആകെ: ${rows.length} &middot; തീയതി: ${new Date().toLocaleDateString("ml-IN")}</p>
+      <table style="width:100%;border-collapse:collapse;font-family:sans-serif;font-size:13px">
+        <thead><tr style="background:#eee">${head}</tr></thead>
+        <tbody>${body}</tbody>
+      </table>`;
+    // basic print styling for table borders
+    document.querySelectorAll("#printArea td,#printArea th").forEach(el => { el.style.border = "1px solid #999"; el.style.padding = "5px 7px"; el.style.textAlign = "left"; });
+    window.print();
+  }
+
+  $("m_printBtn").addEventListener("click", () => {
+    const rows = [];
+    document.querySelectorAll("#m_tbody tr.memRow").forEach(tr => {
+      const rec = (alumniCache[tr.dataset.district] || {})[tr.dataset.id];
+      if (rec) rows.push({ ...rec, district: tr.dataset.district, studyTypeLabel: rec.studyType === "humaidi_only" ? "ഹുമൈദി മാത്രം" : "ദഅ്‌വ മുതൽ", approvalLabel: rec.approval === "approved" ? "അംഗീകരിച്ചു" : "കാത്തിരിക്കുന്നു" });
+    });
+    buildPrintTable("അംഗങ്ങളുടെ പട്ടിക", rows, [
+      { key: "name", label: "പേര്" }, { key: "phone", label: "ഫോൺ" }, { key: "district", label: "ജില്ല" },
+      { key: "batch", label: "ബാച്ച്" }, { key: "studyTypeLabel", label: "വിഭാഗം" },
+      { key: "bloodGroup", label: "ബ്ലഡ് ഗ്രൂപ്പ്" }, { key: "approvalLabel", label: "നില" }
+    ]);
+  });
+
+  $("b_printBtn").addEventListener("click", () => {
+    const group = $("b_group").value || "-";
+    const rows = [];
+    document.querySelectorAll("#b_tbody tr").forEach(tr => {
+      const tds = tr.querySelectorAll("td");
+      if (tds.length === 4) rows.push({ name: tds[0].textContent, phone: tds[1].textContent, district: tds[2].textContent, blood: tds[3].textContent });
+    });
+    buildPrintTable("ബ്ലഡ് ഗ്രൂപ്പ് " + group + " — പട്ടിക", rows, [
+      { key: "name", label: "പേര്" }, { key: "phone", label: "ഫോൺ" }, { key: "district", label: "ജില്ല" }, { key: "blood", label: "ബ്ലഡ് ഗ്രൂപ്പ്" }
+    ]);
+  });
+
+})();

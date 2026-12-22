@@ -1,8 +1,8 @@
-const CACHE = "humaidiya-alumni-v1";
+const CACHE = "all-humaidees-v3";
 const ASSETS = [
-  "./", "./index.html", "./styles.css?v=1", "./data.js?v=1", "./config.js?v=1",
-  "./app.js?v=1", "./admin.js?v=1", "./firebase-init.js", "./pwa.js?v=1",
-  "./manifest.webmanifest?v=1", "./icons/icon-192.png", "./icons/icon-512.png"
+  "index.html", "admin.html", "styles.css?v=1", "data.js", "config.js",
+  "app.js?v=3", "admin.js?v=3", "pwa.js", "manifest.webmanifest",
+  "icons/icon-192.png", "icons/icon-512.png"
 ];
 
 self.addEventListener("install", (e) => {
@@ -18,23 +18,10 @@ self.addEventListener("activate", (e) => {
 });
 
 self.addEventListener("fetch", (e) => {
-  const url = new URL(e.request.url);
-  // Firebase/Google API calls, and any cross-origin request, always go to the network.
-  if (url.origin !== location.origin) return;
   if (e.request.method !== "GET") return;
-
+  const url = new URL(e.request.url);
+  if (url.origin !== location.origin) return; // never cache Firebase/CDN requests
   e.respondWith(
-    caches.match(e.request).then((cached) => {
-      const fetchPromise = fetch(e.request)
-        .then((resp) => {
-          if (resp && resp.ok) {
-            const copy = resp.clone();
-            caches.open(CACHE).then((c) => c.put(e.request, copy));
-          }
-          return resp;
-        })
-        .catch(() => cached);
-      return cached || fetchPromise;
-    })
+    caches.match(e.request).then((cached) => cached || fetch(e.request).catch(() => cached))
   );
 });

@@ -1,153 +1,361 @@
-import { db, ready, collection, addDoc, serverTimestamp } from "./firebase-init.js";
+// All Humaidees — public site logic (gate, login, registration, directory, announcements)
+(function () {
+  const $ = id => document.getElementById(id);
+  const D = window.AH_DATA;
 
-const appEl = document.getElementById("app");
-const navEl = document.getElementById("topnav");
-const toastEl = document.getElementById("toast");
-let toastT = null;
-export function toast(msg) {
-  toastEl.textContent = msg; toastEl.hidden = false;
-  clearTimeout(toastT); toastT = setTimeout(() => { toastEl.hidden = true; }, 2600);
-}
-export function esc(s) { return String(s == null ? "" : s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+  // ---------- Tabs ----------
+  const tabs = ["gate", "login", "home", "register", "directory", "announce"];
+  function showTab(name) {
+    tabs.forEach(t => { const el = $("tab-" + t); if (el) el.hidden = (t !== name); });
+    document.querySelectorAll(".navbtn[data-tab]").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
+    if (name === "announce") loadAnnouncements();
+    if (name === "directory") initDirectoryTab();
+    window.scrollTo({ top: 0 });
+  }
+  document.querySelectorAll(".navbtn[data-tab]").forEach(b => b.addEventListener("click", () => showTab(b.dataset.tab)));
+  document.querySelectorAll("[data-goto]").forEach(b => b.addEventListener("click", (e) => { e.preventDefault(); showTab(b.dataset.goto); }));
 
-const screens = {};
-export function registerScreen(name, fn) { screens[name] = fn; }
-export function go(name, data) {
-  window.__screen = name;
-  Object.keys(navBtns).forEach(k => navBtns[k].classList.toggle("active", k === name || (k === "admin" && name.startsWith("admin"))));
-  const fn = screens[name];
-  if (fn) fn(appEl, data || {});
-  window.scrollTo(0, 0);
-}
-window.go = go;
+  function toast(msg) {
+    const t = $("toast");
+    t.textContent = msg; t.hidden = false;
+    clearTimeout(t._tm);
+    t._tm = setTimeout(() => { t.hidden = true; }, 3200);
+  }
 
-const navBtns = {};
-function buildNav() {
-  navEl.innerHTML = '<button type="button" data-n="home">ഹോം</button><button type="button" data-n="register">രജിസ്ട്രേഷൻ</button><button type="button" data-n="admin">അഡ്മിൻ</button>';
-  navEl.querySelectorAll("button").forEach(b => {
-    navBtns[b.dataset.n] = b;
-    b.addEventListener("click", () => go(b.dataset.n === "admin" ? (window.__adminUser ? "adminDash" : "adminLogin") : b.dataset.n));
+  function waitForFirebase() {
+    return new Promise(resolve => {
+      if (window.ahFirebase) return resolve();
+      window.addEventListener("ah-firebase-ready", () => resolve(), { once: true });
+    });
+  }
+
+  // ---------- Populate static dropdowns ----------
+  function fillSelect(sel, items) {
+    items.forEach(v => {
+      const o = document.createElement("option");
+      o.value = v; o.textContent = v;
+      sel.appendChild(o);
+    });
+  }
+  fillSelect($("f_district"), D.DISTRICTS);
+  fillSelect($("an_district"), D.DISTRICTS);
+  fillSelect($("f_blood"), D.BLOOD_GROUPS);
+
+  function buildRadios(container, items, name, defaultId) {
+    container.innerHTML = "";
+    items.forEach((it, i) => {
+      const id = name + "_" + it.id;
+      const label = document.createElement("label");
+      label.innerHTML = `<input type="radio" name="${name}" id="${id}" value="${it.id}" ${it.id === defaultId ? "checked" : ""}> ${it.label}`;
+      container.appendChild(label);
+    });
+  }
+  buildRadios($("f_studytype"), D.STUDY_TYPES, "studytype", "dawa");
+  buildRadios($("f_marital"), D.MARITAL_STATUS.map(m => ({ id: m, label: m })), "marital", D.MARITAL_STATUS[0]);
+  rebindStudyTypeRadios();
+
+  // ================= MEMBER SESSION (ഫോൺ + ലെറ്റർ — ലളിതമായ, ബ്രൗസറിൽ സൂക്ഷിക്കുന്ന സെഷൻ) =================
+  // ശ്രദ്ധിക്കുക: ഇത് Firebase Auth അല്ല, ഒരു ലളിതമായ ക്ലയന്റ്-സൈഡ് പരിശോധന മാത്രമാണ് —
+  // കമ്മിറ്റി/അഡ്മിൻ ലോഗിൻ മാത്രമാണ് Firebase Auth വഴി യഥാർത്ഥത്തിൽ സുരക്ഷിതമായത്.
+  const MKEY = "ah_member_session";
+  let memberSession = null;
+  function loadMemberSession() {
+    try { memberSession = JSON.parse(localStorage.getItem(MKEY) || "null"); } catch (e) { memberSession = null; }
+  }
+  function saveMemberSession(s) { memberSession = s; localStorage.setItem(MKEY, JSON.stringify(s)); }
+  function clearMemberSession() { memberSession = null; localStorage.removeItem(MKEY); }
+
+  function enterMemberArea() {
+    $("topnav").hidden = false;
+    $("homeWelcome").textContent = "സ്വാഗതം, " + (memberSession.name || "");
+    showTab("home");
+  }
+
+  $("logoutBtn").addEventListener("click", async () => {
+    clearMemberSession();
+    try { if (window.ahFirebase) await window.ahFirebase.signOut(window.ahFirebase.auth); } catch (e) { /* ignore */ }
+    $("topnav").hidden = true;
+    showTab("gate");
   });
-}
-buildNav();
 
-/* -------- ഹോം സ്ക്രീൻ -------- */
-registerScreen("home", (el) => {
-  el.innerHTML = `
-    <h1>ഹുമൈദിയ കോളേജ്, മാട്ടൂൽ — പൂർവ്വ വിദ്യാർത്ഥി ശൃംഖല</h1>
-    <p class="sub">കോളേജിൽ നിന്ന് പഠിച്ചിറങ്ങിയ എല്ലാവരുടെയും വിവരങ്ങൾ ഒരുമിച്ച് ക്രമപ്പെടുത്തി സൂക്ഷിക്കാനും, ജില്ല/താലൂക്ക്/പഞ്ചായത്ത്/ബാച്ച് അടിസ്ഥാനത്തിൽ കണ്ടെത്താനുമുള്ള സംവിധാനം.</p>
-    <div class="hcards">
-      <button type="button" class="hcard" data-n="register"><span class="ic reg">📝</span><div><b>പൂർവ്വ വിദ്യാർത്ഥി രജിസ്ട്രേഷൻ</b><small>നിങ്ങളുടെ വിവരങ്ങൾ സ്വയം നൽകാം</small></div></button>
-      <button type="button" class="hcard" data-n="admin"><span class="ic adm">🔐</span><div><b>കമ്മിറ്റി / അഡ്മിൻ ലോഗിൻ</b><small>സ്ഥാപന / ഹുമൈദി സെൻട്രൽ / ജില്ലാ കമ്മിറ്റി</small></div></button>
-    </div>`;
-  el.querySelectorAll("[data-n]").forEach(b => b.addEventListener("click", () => go(b.dataset.n === "admin" ? (window.__adminUser ? "adminDash" : "adminLogin") : b.dataset.n)));
-});
-
-/* -------- രജിസ്ട്രേഷൻ ഫോം -------- */
-function districtOptions(sel) {
-  return KERALA_DISTRICTS.map(d => `<option ${d === sel ? "selected" : ""}>${d}</option>`).join("");
-}
-function bloodOptions(sel) {
-  return ["", ...BLOOD_GROUPS].map(b => `<option ${b === sel ? "selected" : ""}>${b}</option>`).join("");
-}
-function regFormHtml(v) {
-  v = v || {};
-  return `
-    <h1>പൂർവ്വ വിദ്യാർത്ഥി രജിസ്ട്രേഷൻ</h1>
-    <p class="sub">എല്ലാ വിവരങ്ങളും കൃത്യമായി പൂരിപ്പിക്കുക. ഇത് ജില്ലാ/സ്ഥാപന കമ്മിറ്റികൾക്ക് ലഭ്യമാകും.</p>
-    <form id="regForm" class="card" autocomplete="off">
-      <h2 style="margin-top:0">അടിസ്ഥാന വിവരങ്ങൾ</h2>
-      <label>പൂർണ്ണമായ പേര് *</label><input name="name" required value="${esc(v.name)}">
-      <div class="grid2">
-        <div><label>ഫോൺ നമ്പർ *</label><input name="phone" required value="${esc(v.phone)}"></div>
-        <div><label>ഇമെയിൽ <small>(ഐച്ഛികം)</small></label><input type="email" name="email" value="${esc(v.email)}"></div>
-      </div>
-
-      <h2>സ്ഥലം</h2>
-      <label>വീട്ടുപേര് / സ്ഥലം *</label><input name="place" required value="${esc(v.place)}">
-      <div class="grid2">
-        <div><label>പോസ്റ്റ് ഓഫീസ്</label><input name="postOffice" value="${esc(v.postOffice)}"></div>
-        <div><label>പഞ്ചായത്ത് / മുനിസിപ്പാലിറ്റി *</label><input name="panchayat" required value="${esc(v.panchayat)}"></div>
-        <div><label>താലൂക്ക് *</label><input name="taluk" required value="${esc(v.taluk)}"></div>
-        <div><label>ജില്ല *</label><select name="district" required><option value="">തിരഞ്ഞെടുക്കുക</option>${districtOptions(v.district)}</select></div>
-        <div><label>സംസ്ഥാനം</label><input name="state" value="${esc(v.state || "കേരളം")}"></div>
-      </div>
-
-      <h2>വിദ്യാഭ്യാസം</h2>
-      <label>ബിരുദ വിഭാഗം *</label>
-      <div class="radiorow">
-        <label><input type="radio" name="degreeType" value="humaidi" ${v.degreeType === "humaidi" ? "checked" : ""} required> ഹുമൈദി (മത ബിരുദം)</label>
-        <label><input type="radio" name="degreeType" value="other" ${v.degreeType === "other" ? "checked" : ""}> മറ്റ് ബിരുദം / കോഴ്സ്</label>
-      </div>
-      <label>ഏത് വർഷമാണ് പഠിച്ചിറങ്ങിയത് (ബാച്ച്) *</label>
-      <input name="batchYear" type="number" min="1960" max="2035" required value="${esc(v.batchYear)}" placeholder="ഉദാ: 2015">
-      <label>മതപരമായി പഠിച്ചത് <small>(ഡിഗ്രി/കോഴ്‌സ് പേരുകൾ)</small></label>
-      <textarea name="religiousEdu">${esc(v.religiousEdu)}</textarea>
-      <label>ഭൗതികപരമായി പഠിച്ചത് <small>(ഡിഗ്രി/കോഴ്‌സ് പേരുകൾ)</small></label>
-      <textarea name="secularEdu">${esc(v.secularEdu)}</textarea>
-      <label>മറ്റ് കോഴ്സുകൾ / യോഗ്യതകൾ <small>(ഉണ്ടെങ്കിൽ)</small></label>
-      <textarea name="otherCourses">${esc(v.otherCourses)}</textarea>
-
-      <h2>വ്യക്തിപരം</h2>
-      <div class="grid2">
-        <div><label>രക്ത ഗ്രൂപ്പ്</label><select name="bloodGroup">${bloodOptions(v.bloodGroup)}</select></div>
-        <div><label>വൈവാഹിക നില *</label>
-          <div class="radiorow">
-            <label><input type="radio" name="marital" value="married" ${v.marital === "married" ? "checked" : ""} required> വിവാഹിതൻ/വിവാഹിത</label>
-            <label><input type="radio" name="marital" value="unmarried" ${v.marital === "unmarried" ? "checked" : ""}> അവിവാഹിതൻ/അവിവാഹിത</label>
-          </div>
-        </div>
-      </div>
-      <div id="childrenWrap" ${v.marital === "married" ? "" : "hidden"}>
-        <label>മക്കളുടെ എണ്ണം</label><input type="number" min="0" name="childrenCount" value="${esc(v.childrenCount)}">
-      </div>
-
-      <h2>തൊഴിൽ</h2>
-      <label>നിലവിൽ ജോലി ഉണ്ടോ? *</label>
-      <div class="radiorow">
-        <label><input type="radio" name="hasJob" value="yes" ${v.hasJob === "yes" ? "checked" : ""} required> ഉണ്ട്</label>
-        <label><input type="radio" name="hasJob" value="no" ${v.hasJob === "no" ? "checked" : ""}> ഇല്ല</label>
-      </div>
-      <div id="jobWrap" ${v.hasJob === "yes" ? "" : "hidden"}>
-        <div class="grid2">
-          <div><label>ജോലി / തസ്തിക</label><input name="jobTitle" value="${esc(v.jobTitle)}"></div>
-          <div><label>ജോലി ചെയ്യുന്ന സ്ഥലം</label><input name="jobLocation" value="${esc(v.jobLocation)}"></div>
-        </div>
-      </div>
-
-      <button type="submit" class="btn">സമർപ്പിക്കുക</button>
-      <p class="help">* അടയാളപ്പെടുത്തിയവ നിർബന്ധമായും പൂരിപ്പിക്കണം.</p>
-    </form>`;
-}
-registerScreen("register", (el, data) => {
-  el.innerHTML = regFormHtml(data.prefill);
-  const form = document.getElementById("regForm");
-  form.querySelectorAll('[name="marital"]').forEach(r => r.addEventListener("change", () => {
-    document.getElementById("childrenWrap").hidden = form.marital.value !== "married";
-  }));
-  form.querySelectorAll('[name="hasJob"]').forEach(r => r.addEventListener("change", () => {
-    document.getElementById("jobWrap").hidden = form.hasJob.value !== "yes";
-  }));
-  form.addEventListener("submit", async (e) => {
+  // ---------- Unified login: ഫോൺ നമ്പർ + പാസ്‌വേഡ് ----------
+  // ആരാണ് ലോഗിൻ ചെയ്യുന്നതെന്ന് (അഡ്മിൻ / മെയിൻ കമ്മിറ്റി / ജില്ലാ കമ്മിറ്റി / സാധാരണ അംഗം) പുറത്തുനിന്ന്
+  // ആർക്കും തിരിച്ചറിയാൻ പറ്റാത്ത വിധം ഒരേ ഫോമാണ് എല്ലാവർക്കും. ആദ്യം കമ്മിറ്റി/അഡ്മിൻ ലോഗിൻ ശ്രമിക്കും;
+  // പരാജയപ്പെട്ടാൽ സാധാരണ അംഗത്തിന്റെ ഫോൺ+ലെറ്റർ ആണോ എന്ന് നോക്കും.
+  $("loginForm").addEventListener("submit", async (e) => {
     e.preventDefault();
-    if (!ready) { toast("Firebase ക്രമീകരിച്ചിട്ടില്ല (config.js നോക്കുക)"); return; }
-    const fd = new FormData(form);
-    const rec = Object.fromEntries(fd.entries());
-    rec.childrenCount = rec.childrenCount ? Number(rec.childrenCount) : 0;
-    rec.batchYear = Number(rec.batchYear);
-    rec.source = "self";
-    rec.createdAt = serverTimestamp();
-    rec.updatedAt = serverTimestamp();
-    const btn = form.querySelector('button[type="submit"]'); btn.disabled = true; btn.textContent = "സമർപ്പിക്കുന്നു...";
+    $("loginErr").hidden = true;
+    const phone = $("lg_phone").value.trim();
+    const pass = $("lg_pass").value;
+    if (!/^[6-9]\d{9}$/.test(phone) || !pass) {
+      $("loginErr").textContent = "ശരിയായ ഫോൺ നമ്പറും പാസ്‌വേഡും നൽകുക.";
+      $("loginErr").hidden = false;
+      return;
+    }
+    const btn = e.target.querySelector('button[type="submit"]');
+    btn.disabled = true; btn.textContent = "പരിശോധിക്കുന്നു...";
     try {
-      await addDoc(collection(db, "alumni"), rec);
-      el.innerHTML = `<div class="card" style="text-align:center"><h2 style="margin-top:0">✅ നന്ദി!</h2><p>നിങ്ങളുടെ വിവരങ്ങൾ വിജയകരമായി രേഖപ്പെടുത്തി.</p><button type="button" class="btn" data-n="home">ഹോമിലേക്ക്</button></div>`;
-      el.querySelector("[data-n]").addEventListener("click", () => go("home"));
+      await waitForFirebase();
+      const fb = window.ahFirebase;
+
+      // 1) കമ്മിറ്റി / അഡ്മിൻ ലോഗിൻ ശ്രമം
+      try {
+        const cred = await fb.signInWithPhone(phone, pass);
+        const uid = cred.user.uid;
+        const role = await resolveAdminRole(uid);
+        if (role) {
+          location.href = "admin.html";
+          return;
+        }
+        await fb.signOut(fb.auth);
+      } catch (err) {
+        // തെറ്റായ പാസ്‌വേഡ് / ഇല്ലാത്ത അക്കൗണ്ട് — സാധാരണ അംഗമായി ശ്രമിക്കാം
+      }
+
+      // 2) സാധാരണ അംഗം: ഫോൺ + ലെറ്റർ
+      const snap = await fb.get(fb.ref(fb.db, "memberAuth/" + phone));
+      const rec = snap.val();
+      if (rec && rec.letter === pass) {
+        saveMemberSession({ phone, id: rec.id, district: rec.district, name: rec.name || "" });
+        enterMemberArea();
+        return;
+      }
+
+      $("loginErr").textContent = "ഫോൺ നമ്പറോ പാസ്‌വേഡോ ശരിയല്ല.";
+      $("loginErr").hidden = false;
     } catch (err) {
-      toast("സമർപ്പിക്കാൻ കഴിഞ്ഞില്ല: " + (err && err.message ? err.message : err));
-      btn.disabled = false; btn.textContent = "സമർപ്പിക്കുക";
+      $("loginErr").textContent = "പിശക്: " + (err && err.message ? err.message : err);
+      $("loginErr").hidden = false;
+    } finally {
+      btn.disabled = false; btn.textContent = "ലോഗിൻ";
     }
   });
-});
 
-go("home");
+  async function resolveAdminRole(uid) {
+    const fb = window.ahFirebase;
+    for (const node of ["owner", "main", "district"]) {
+      try {
+        const snap = await fb.get(fb.ref(fb.db, "admins/" + node + "/" + uid));
+        if (snap.exists()) return node;
+      } catch (e) { /* ignore and try next */ }
+    }
+    return null;
+  }
+
+  // ---------- Registration submit ----------
+  $("f_phone").addEventListener("input", () => { $("f_phone").value = $("f_phone").value.replace(/\D/g, "").slice(0, 10); });
+
+  $("regForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    $("regErr").hidden = true;
+    $("err_phone").hidden = true;
+    $("err_letter").hidden = true;
+
+    const phone = $("f_phone").value.trim();
+    if (!/^[6-9]\d{9}$/.test(phone)) { $("err_phone").hidden = false; $("f_phone").focus(); return; }
+
+    const loginLetter = $("f_loginLetter").value.trim();
+    if (!loginLetter) { $("err_letter").hidden = false; $("f_loginLetter").focus(); return; }
+
+    const studytype = (document.querySelector('input[name="studytype"]:checked') || {}).value || "dawa";
+    const marital = (document.querySelector('input[name="marital"]:checked') || {}).value || D.MARITAL_STATUS[0];
+    const prevInstitution = $("f_prevInstitution").value.trim();
+    const prevUstad = $("f_prevUstad").value.trim();
+
+    if (studytype === "humaidi_only" && (!prevInstitution || !prevUstad)) {
+      $("regErr").textContent = "ഹുമൈദി കോഴ്സിന് മാത്രം വന്നവർ, മുമ്പ് പഠിച്ച സ്ഥാപനത്തിന്റെ പേരും ഉസ്താദിന്റെ പേരും നൽകണം.";
+      $("regErr").hidden = false;
+      (prevInstitution ? $("f_prevUstad") : $("f_prevInstitution")).focus();
+      return;
+    }
+
+    const name = $("f_name").value.trim();
+    const district = $("f_district").value;
+    const batch = $("f_batch").value;
+    if (!name || !district || !batch) {
+      $("regErr").textContent = "ദയവായി * അടയാളപ്പെടുത്തിയ എല്ലാ കോളങ്ങളും പൂരിപ്പിക്കുക.";
+      $("regErr").hidden = false;
+      return;
+    }
+
+    const record = {
+      name, phone, district,
+      batch: Number(batch),
+      studyType: studytype,
+      prevInstitution: studytype === "humaidi_only" ? prevInstitution : "",
+      prevUstad: studytype === "humaidi_only" ? prevUstad : "",
+      marital,
+      job: $("f_job").value.trim(),
+      jobPlace: $("f_jobplace").value.trim(),
+      religiousEdu: $("f_religiousEdu").value.trim(),
+      secularEdu: $("f_secularEdu").value.trim(),
+      bloodGroup: $("f_blood").value,
+      address: $("f_address").value.trim(),
+      loginLetter,
+      approval: D.APPROVAL.PENDING,
+      createdAt: Date.now()
+    };
+
+    const submitBtn = $("regForm").querySelector('button[type="submit"]');
+    submitBtn.disabled = true; submitBtn.textContent = "സമർപ്പിക്കുന്നു...";
+
+    try {
+      await waitForFirebase();
+      const fb = window.ahFirebase;
+      const newRef = fb.push(fb.ref(fb.db, "alumni/" + district));
+      await fb.set(newRef, record);
+      $("regForm").reset();
+      buildRadios($("f_studytype"), D.STUDY_TYPES, "studytype", "dawa");
+      buildRadios($("f_marital"), D.MARITAL_STATUS.map(m => ({ id: m, label: m })), "marital", D.MARITAL_STATUS[0]);
+      rebindStudyTypeRadios();
+      $("prevInstWrap").hidden = true;
+      toast("✅ രജിസ്ട്രേഷൻ വിജയകരമായി സമർപ്പിച്ചു! കമ്മിറ്റി അംഗീകരിച്ച ശേഷം നിങ്ങളുടെ ഫോൺ നമ്പറും ഈ അക്ഷരവും നൽകി ലോഗിൻ ചെയ്യാം.");
+      showTab("gate");
+    } catch (err) {
+      console.error(err);
+      $("regErr").textContent = "പിശക് സംഭവിച്ചു: " + (err && err.message ? err.message : err);
+      $("regErr").hidden = false;
+    } finally {
+      submitBtn.disabled = false; submitBtn.textContent = "സമർപ്പിക്കുക";
+    }
+  });
+
+  // re-bind the dynamic radio listener every time radios are rebuilt
+  function rebindStudyTypeRadios() {
+    document.querySelectorAll('input[name="studytype"]').forEach(r => {
+      r.addEventListener("change", () => {
+        $("prevInstWrap").hidden = !(r.checked && r.value === "humaidi_only");
+      });
+    });
+  }
+  rebindStudyTypeRadios();
+
+  // ---------- Announcements board ----------
+  let allAnnouncements = [];
+  async function loadAnnouncements() {
+    $("annList").innerHTML = '<div class="loading">ലോഡ് ചെയ്യുന്നു...</div>';
+    // ലോഗിൻ ചെയ്ത അംഗത്തിന്റെ സ്വന്തം ജില്ല/ബാച്ച് സ്വയമേ ഫിൽറ്ററിൽ നിറയ്ക്കുക (മാറ്റാവുന്നതാണ്)
+    if (memberSession && !$("an_district").dataset.userTouched) $("an_district").value = memberSession.district || "";
+    try {
+      await waitForFirebase();
+      const fb = window.ahFirebase;
+      const snap = await fb.get(fb.ref(fb.db, "announcements"));
+      const val = snap.val() || {};
+      allAnnouncements = Object.keys(val).map(k => ({ id: k, ...val[k] })).sort((a, b) => b.createdAt - a.createdAt);
+      renderAnnouncements();
+    } catch (err) {
+      $("annList").innerHTML = '<div class="loading">ലോഡ് ചെയ്യാനായില്ല: ' + (err.message || err) + '</div>';
+    }
+  }
+  function renderAnnouncements() {
+    const district = $("an_district").value;
+    const batch = $("an_batch").value ? Number($("an_batch").value) : null;
+    const filtered = allAnnouncements.filter(a => {
+      if (a.scopeType === "all") return true;
+      if (a.scopeType === "district") return district ? a.scopeDistrict === district : true;
+      if (a.scopeType === "batch") return batch ? a.scopeBatch === batch : true;
+      if (a.scopeType === "district_batch") {
+        const dOk = district ? a.scopeDistrict === district : true;
+        const bOk = batch ? a.scopeBatch === batch : true;
+        return dOk && bOk;
+      }
+      return true;
+    });
+    if (!filtered.length) {
+      $("annList").innerHTML = '<div class="loading">ഇതുവരെ അറിയിപ്പുകൾ ഒന്നും ഇല്ല.</div>';
+      return;
+    }
+    $("annList").innerHTML = filtered.map(a => `
+      <div class="annote">
+        <div class="scope">${scopeLabel(a)}</div>
+        <h3>${esc(a.title)}</h3>
+        <p>${esc(a.body)}</p>
+        <time>${new Date(a.createdAt).toLocaleDateString("ml-IN", { year: "numeric", month: "long", day: "numeric" })} &middot; ${esc(a.createdByName || "")}</time>
+      </div>`).join("");
+  }
+  function scopeLabel(a) {
+    if (a.scopeType === "all") return "എല്ലാവർക്കും";
+    if (a.scopeType === "district") return "ജില്ല: " + a.scopeDistrict;
+    if (a.scopeType === "batch") return "ബാച്ച്: " + a.scopeBatch;
+    if (a.scopeType === "district_batch") return "ജില്ല: " + a.scopeDistrict + " · ബാച്ച്: " + a.scopeBatch;
+    return "";
+  }
+  function esc(s) { return String(s || "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+  $("an_district").addEventListener("change", () => { $("an_district").dataset.userTouched = "1"; renderAnnouncements(); });
+  $("an_batch").addEventListener("input", renderAnnouncements);
+
+  // ---------- Directory (name / phone / address / blood group only) ----------
+  let dirDataLoaded = false;
+  let dirCache = {}; // { district: { id: {name,phone,address,bloodGroup,batch} } }
+  let dirInited = false;
+
+  function initDirectoryTab() {
+    if (dirInited) return;
+    dirInited = true;
+    fillSelect($("dir_district"), D.DISTRICTS);
+    if (memberSession) $("dir_district").value = memberSession.district || "";
+    ["dir_district", "dir_batch"].forEach(id => $(id).addEventListener("change", renderDirectory));
+    $("dir_search").addEventListener("input", renderDirectory);
+    $("dir_printBtn").addEventListener("click", printDirectory);
+    loadDirectoryData().then(renderDirectory);
+  }
+
+  async function loadDirectoryData() {
+    if (dirDataLoaded) return;
+    await waitForFirebase();
+    const fb = window.ahFirebase;
+    const snap = await fb.get(fb.ref(fb.db, "directory"));
+    dirCache = snap.val() || {};
+    dirDataLoaded = true;
+  }
+
+  function flatDirectory() {
+    const out = [];
+    Object.keys(dirCache).forEach(dist => {
+      const bucket = dirCache[dist] || {};
+      Object.keys(bucket).forEach(id => out.push({ id, district: dist, ...bucket[id] }));
+    });
+    return out;
+  }
+
+  function renderDirectory() {
+    let list = flatDirectory();
+    const fDist = $("dir_district").value, fBatch = $("dir_batch").value, fSearch = $("dir_search").value.trim().toLowerCase();
+    if (fDist) list = list.filter(a => a.district === fDist);
+    if (fBatch) list = list.filter(a => String(a.batch) === String(fBatch));
+    if (fSearch) list = list.filter(a => (a.name || "").toLowerCase().includes(fSearch));
+    list.sort((a, b) => (a.name || "").localeCompare(b.name || "", "ml"));
+
+    $("dir_stat").textContent = list.length + " ഹുമൈദികൾ കണ്ടെത്തി";
+    if (!list.length) { $("dir_tbody").innerHTML = '<tr><td colspan="4" class="loading">ആരെയും കണ്ടെത്തിയില്ല</td></tr>'; return; }
+    $("dir_tbody").innerHTML = list.map(a => `<tr><td>${esc(a.name)}</td><td>${esc(a.phone)}</td><td>${esc(a.address || "-")}</td><td><span class="tag blood">${esc(a.bloodGroup || "-")}</span></td></tr>`).join("");
+  }
+
+  function printDirectory() {
+    const rows = [];
+    document.querySelectorAll("#dir_tbody tr").forEach(tr => {
+      const tds = tr.querySelectorAll("td");
+      if (tds.length === 4) rows.push({ name: tds[0].textContent, phone: tds[1].textContent, address: tds[2].textContent, blood: tds[3].textContent });
+    });
+    const head = ["പേര്", "ഫോൺ", "അഡ്രസ്സ്", "ബ്ലഡ് ഗ്രൂപ്പ്"].map(c => `<th>${esc(c)}</th>`).join("");
+    const body = rows.map(r => `<tr><td>${esc(r.name)}</td><td>${esc(r.phone)}</td><td>${esc(r.address)}</td><td>${esc(r.blood)}</td></tr>`).join("");
+    $("printArea").innerHTML = `
+      <h2 style="font-family:sans-serif">All Humaidees — ഹുമൈദി ഡയറക്ടറി</h2>
+      <p style="font-family:sans-serif;color:#555">ആകെ: ${rows.length} &middot; തീയതി: ${new Date().toLocaleDateString("ml-IN")}</p>
+      <table style="width:100%;border-collapse:collapse;font-family:sans-serif;font-size:13px">
+        <thead><tr style="background:#eee">${head}</tr></thead>
+        <tbody>${body}</tbody>
+      </table>`;
+    document.querySelectorAll("#printArea td,#printArea th").forEach(el => { el.style.border = "1px solid #999"; el.style.padding = "5px 7px"; el.style.textAlign = "left"; });
+    window.print();
+  }
+
+  // ---------- Boot ----------
+  loadMemberSession();
+  if (memberSession) {
+    enterMemberArea();
+  } else {
+    showTab("gate");
+  }
+
+})();

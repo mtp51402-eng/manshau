@@ -1,12 +1,10 @@
-// ⚠️ ഇത് നിങ്ങളുടെ പുതിയ Firebase പ്രോജക്ടിന്റെ വിവരങ്ങൾ ഉപയോഗിച്ച് മാറ്റുക.
-// Firebase Console → Project settings → Your apps → Web app → Config ഇവിടെ നിന്ന് പകർത്താം.
+// All Humaidees — Firebase project config (manshau-matool)
 window.FIREBASE_CONFIG = {
-  apiKey: "",
-  authDomain: "",
-  projectId: "",
-  storageBucket: "",
-  messagingSenderId: "",
-  appId: ""
+  apiKey: "AIzaSyBGwafgDBcQgrkWeCNCDhPfCrR84qk2ORU",
+  authDomain: "manshau-matool.firebaseapp.com",
+  databaseURL: "https://manshau-matool-default-rtdb.asia-southeast1.firebasedatabase.app",
+  projectId: "manshau-matool",
+  storageBucket: "manshau-matool.firebasestorage.app",
+  messagingSenderId: "604735568537",
+  appId: "1:604735568537:web:bf80a3ab86b49d35ea1608"
 };
-// സൂപ്പർ അഡ്മിൻ ആയി സജ്ജമാക്കേണ്ട ഇമെയിൽ (Firebase Authentication-ൽ ഒരു Email/Password യൂസർ ഉണ്ടാക്കിയ ശേഷം,
-// Firestore-ൽ admins/<ആ യൂസറുടെ UID> എന്ന ഡോക്യുമെന്റിൽ role:"super" എന്ന് നൽകുക. README.md നോക്കുക.)
